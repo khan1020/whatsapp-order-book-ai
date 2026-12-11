@@ -277,9 +277,14 @@ const phoneToName = new Map();
         phoneToName.set(phone, msg.pushName);
       }
 
+      let resolvedName = null;
+      try {
+        const c = sock.contacts ? (sock.contacts[jid] || Object.values(sock.contacts).find((x) => jidToPhone(x.id || "") === phone)) : null;
+        if (c) resolvedName = c.notify || c.name || c.verifiedName || null;
+      } catch {}
       const senderName = fromMe
-        ? phoneToName.get(phone) || contactNames.get(jid) || phone
-        : msg.pushName || contactNames.get(jid) || phone;
+        ? resolvedName || phoneToName.get(phone) || contactNames.get(jid) || contactNames.get(phone) || phone
+        : msg.pushName || contactNames.get(jid) || contactNames.get(phone) || resolvedName || phone;
 
       await forwardToWebhook({
         sender_name: senderName,
