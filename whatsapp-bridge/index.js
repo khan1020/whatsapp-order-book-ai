@@ -58,6 +58,17 @@ let qrGeneration = 0;
 
 // Cache contact names by JID so outgoing (fromMe) messages resolve the recipient's name
 const contactNames = new Map();
+const phoneToName = new Map();
+
+function cacheContactName(jids, name) {
+  for (const jid of jids) {
+    if (!jid) continue;
+    const phone = jidToPhone(jid);
+    contactNames.set(jid, name);
+    contactNames.set(phone, name);
+    phoneToName.set(phone, name);
+  }
+}
 
 const pairingPage = `<!doctype html>
 <html lang="en">
@@ -199,14 +210,14 @@ async function startBridge() {
   sock.ev.on("contacts.upsert", (contacts) => {
     for (const c of contacts) {
       const name = c.notify || c.name || c.verifiedName;
-      if (c.id && name) { contactNames.set(c.id, name); contactNames.set(jidToPhone(c.id), name); }
+      if (name) cacheContactName([c.id, c.jid, c.lid], name);
     }
   });
 
   sock.ev.on("contacts.update", (updates) => {
     for (const c of updates) {
       const name = c.notify || c.name || c.verifiedName;
-      if (c.id && name) contactNames.set(c.id, name);
+      if (c.id && name) cacheContactName([c.id], name);
     }
   });
 
@@ -269,12 +280,8 @@ async function startBridge() {
       const fromMe = Boolean(msg.key.fromMe);
       const phone = jidToPhone(jid);
 
-const phoneToName = new Map();
-
-// inside messages.upsert handler:
       if (!fromMe && msg.pushName) {
-        contactNames.set(jid, msg.pushName);
-        phoneToName.set(phone, msg.pushName);
+        cacheContactName([jid], msg.pushName);
       }
 
       let resolvedName = null;
