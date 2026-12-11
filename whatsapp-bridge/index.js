@@ -50,7 +50,7 @@ async function pushBridgeStatus(status, qr = null, error = null) {
     console.error("Failed to push bridge status:", err.message);
   }
 }
-const AUTH_DIR = process.env.AUTH_DIR || "./auth_info";
+const BRIDGE_UI_PORT = Number.parseInt(process.env.BRIDGE_UI_PORT || "3001", 10);
 let bridgeStatus = "Starting";
 let qrDataUrl = null;
 let lastError = null;
