@@ -31,7 +31,7 @@ A full-stack AI application that transforms messy WhatsApp chat exports (Roman U
 │   ├── main.py            # FastAPI Server
 │   ├── agents.py          # LangGraph Supervisor & Sub-Agents
 │   ├── tools.py           # Agent tools and database operations
-│   ├── llm.py             # Gemini, Groq, Anthropic, or OpenAI loader
+│   ├── llm.py             # Gemini, Groq, OpenRouter, Anthropic, or OpenAI loader
 │   ├── database.py        # SQLAlchemy Models & Queries
 │   ├── schemas.py         # Pydantic Schemas
 │   └── requirements.txt
@@ -58,7 +58,7 @@ A full-stack AI application that transforms messy WhatsApp chat exports (Roman U
 ### Prerequisites
 - Python 3.10+
 - Node.js 18+ (for the free real-time WhatsApp Baileys bridge)
-- Free API Key for Google Gemini (`GEMINI_API_KEY`) or Groq (`GROQ_API_KEY`), or Anthropic/OpenAI (optional; regex fallback also works)
+- API key for OpenRouter, Google Gemini, Groq, Anthropic, or OpenAI (optional; regex fallback also works)
 
 ### 1. Backend Setup
 ```bash
@@ -119,16 +119,16 @@ Performs database operations:
 - Show all orders (dashboard)
 
 ### InquiryAgent
-Answers balances and sales questions with its own tools (`get_customer_balance`, `get_sales_summary`).
+Answers balances, sales, saved PAID/PENDING counts, and contact-specific transaction histories from read-only database tools.
 
 ## 💬 Example Interactions
 
 | User Input | Agent Flow | Result |
 |------------|------------|--------|
 | `"Ahmad 2kg atta 150 pending"` | Supervisor → ParsingAgent → AccountingAgent | Order saved to DB |
-| `"Show pending orders"` | Supervisor → AccountingAgent | Lists unpaid orders |
+| `"Show pending orders"` | Supervisor → InquiryAgent | Lists pending entries with counts and totals |
 | `"Mark order #5 paid"` | Supervisor → AccountingAgent | Updates DB |
-| `"How much does Bilal owe?"` | Supervisor → InquiryAgent → AccountingAgent | Returns Bilal's pending total |
+| `"How much does Bilal owe?"` | Supervisor → InquiryAgent | Returns Bilal's pending total from the database |
 
 ## 📊 Features
 
@@ -165,7 +165,9 @@ All required documents are in the `docs/` folder:
 Copy `.env.example` to `.env` and configure:
 ```env
 GEMINI_API_KEY=your_key_here
-# Or use GROQ_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY
+# Or use GROQ_API_KEY, ANTHROPIC_API_KEY, OPENAI_API_KEY, or OpenRouter:
+OPENROUTER_API_KEY=your_key_here
+OPENROUTER_MODEL=openai/gpt-4o-mini
 DATABASE_URL=sqlite:///./sql_app.db
 PORT=8000
 ```

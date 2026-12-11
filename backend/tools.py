@@ -3,6 +3,7 @@ from typing import Any, Dict, List, Optional
 
 from langchain_core.tools import tool
 from pydantic import BaseModel, Field
+from sqlalchemy import func
 from sqlalchemy.orm import joinedload
 
 from database import (
@@ -540,6 +541,106 @@ def get_ledger_summary(
                 f"({int(balance['receivable_count'])} entries); payable Rs. "
                 f"{float(balance['payable']):,.0f} ({int(balance['payable_count'])} entries)."
             )
+        return "\n".join(lines)
+    finally:
+        db.close()
+
+
+@tool
+def get_order_history(
+    customer_name: Optional[str] = None,
+    payment_status: Optional[str] = None,
+    direction: Optional[str] = None,
+    limit: int = 100,
+    offset: int = 0,
+) -> str:
+    """Read-only search of saved order history by contact, payment status, or direction.
+
+    payment_status may be PAID, PENDING, or ALL; direction may be PAYABLE,
+    RECEIVABLE, or ALL.
+    Returns counts and totals for all matches plus a page of newest matching entries.
+    """
+    normalized_status = payment_status.upper().strip() if payment_status else None
+    normalized_direction = direction.upper().strip() if direction else None
+    if normalized_status == "ALL":
+        normalized_status = None
+    if normalized_direction == "ALL":
+        normalized_direction = None
+    if normalized_status and normalized_status not in {"PAID", "PENDING"}:
+        return "Invalid payment_status. Use PAID or PENDING."
+    if normalized_direction and normalized_direction not in {"PAYABLE", "RECEIVABLE"}:
+        return "Invalid direction. Use PAYABLE or RECEIVABLE."
+    if not 1 <= limit <= 100:
+        return "limit must be between 1 and 100."
+    if offset < 0:
+        return "offset must be zero or greater."
+
+    db = SessionLocal()
+    try:
+        query = db.query(Order).join(Customer)
+        if customer_name and customer_name.strip():
+            query = query.filter(Customer.name.ilike(f"%{customer_name.strip()}%"))
+        if normalized_status:
+            query = query.filter(Order.payment_status == PaymentStatus(normalized_status))
+        if normalized_direction:
+            query = query.filter(Order.direction == OrderDirection(normalized_direction))
+
+        status_totals = query.with_entities(
+            Order.payment_status,
+            func.count(Order.id),
+            func.coalesce(func.sum(Order.price), 0.0),
+        ).group_by(Order.payment_status).all()
+        totals = {
+            status.value if isinstance(status, PaymentStatus) else str(status): (
+                int(count),
+                float(amount or 0),
+            )
+            for status, count, amount in status_totals
+        }
+        matched_count = sum(count for count, _ in totals.values())
+        if not matched_count:
+            scope = f" for {customer_name.strip()}" if customer_name and customer_name.strip() else ""
+            return (
+                "Matching entries: 0; pending 0 (Rs. 0); paid 0 (Rs. 0). "
+                f"No saved transactions found{scope}."
+            )
+
+        orders = (
+            query.options(joinedload(Order.customer))
+            .order_by(Order.created_at.desc(), Order.id.desc())
+            .offset(offset)
+            .limit(limit)
+            .all()
+        )
+        shown_start = offset + 1 if orders else 0
+        shown_end = offset + len(orders)
+        pending_count, pending_amount = totals.get(PaymentStatus.PENDING.value, (0, 0.0))
+        paid_count, paid_amount = totals.get(PaymentStatus.PAID.value, (0, 0.0))
+        lines = [
+            f"Matching entries: {matched_count}; pending {pending_count} "
+            f"(Rs. {pending_amount:,.0f}); paid {paid_count} (Rs. {paid_amount:,.0f}).",
+            f"Showing entries {shown_start}-{shown_end} of {matched_count} "
+            f"(newest first; limit {limit}, offset {offset}).",
+        ]
+        for order in orders:
+            direction_value = (
+                order.direction.value
+                if isinstance(order.direction, OrderDirection)
+                else str(order.direction or OrderDirection.RECEIVABLE.value)
+            )
+            status_value = (
+                order.payment_status.value
+                if isinstance(order.payment_status, PaymentStatus)
+                else str(order.payment_status or PaymentStatus.PENDING.value)
+            )
+            created = order.created_at.strftime("%Y-%m-%d") if order.created_at else "date unknown"
+            contact = order.customer.name if order.customer else "Unknown"
+            lines.append(
+                f"- #{order.id} | {created} | {contact} | {order.item_name} "
+                f"({order.quantity}) | Rs. {order.price:,.0f} | {direction_value} | {status_value}"
+            )
+        if shown_end < matched_count:
+            lines.append(f"More matches are available; request offset={shown_end} to continue.")
         return "\n".join(lines)
     finally:
         db.close()

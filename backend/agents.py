@@ -15,6 +15,7 @@ from tools import (
     get_customer_balance,
     get_sales_summary,
     get_ledger_summary,
+    get_order_history,
     get_unpaid_orders,
     mark_order_paid,
     mark_order_pending,
@@ -32,9 +33,9 @@ ACCOUNTING_TOOLS = [
 INQUIRY_TOOLS = [
     get_customer_balance,
     get_ledger_summary,
+    get_order_history,
     get_unpaid_orders,
     get_sales_summary,
-    get_all_orders,
 ]
 
 
@@ -94,6 +95,19 @@ def _keyword_route(text: str, pending_order: Optional[dict]) -> str:
     inquiry_hints = (
         "how much",
         "how many",
+        "history",
+        "transaction",
+        "records",
+        "entries",
+        "paid orders",
+        "paid entries",
+        "pending orders",
+        "pending entries",
+        "unpaid orders",
+        "unpaid entries",
+        "payment status",
+        "all transactions",
+        "all entries",
         "kitna",
         "total sales",
         "summary",
@@ -161,8 +175,9 @@ def supervisor_agent(state: AgentState) -> dict:
                         "ParsingAgent: new order text in Roman Urdu/English.\n"
                         "AccountingAgent: save/confirm, mark paid, list or update orders.\n"
                         "InquiryAgent: questions in any wording about balances, amounts/counts owed, "
-                        "payables, receivables, sales totals, or who owes whom. Treat 'how much I owe X' "
-                        "as a payable inquiry and 'how much X owes me' as a receivable inquiry.\n"
+                        "payables, receivables, sales totals, transaction/order histories, or paid/pending "
+                        "counts and status. Treat 'how much I owe X' as a payable inquiry and "
+                        "'how much X owes me' as a receivable inquiry.\n"
                         "Do not route a new order/transaction to InquiryAgent just because it has an amount.\n"
                         "Reply with ONLY one of: ParsingAgent, AccountingAgent, InquiryAgent.",
                     ),
@@ -365,6 +380,59 @@ def _accounting_fallback(state: AgentState, user_text: str, trace: list, agent_l
             result = "Please specify an order ID, for example: mark order #5 paid."
     elif "pending" in lowered and "mark" in lowered and id_match:
         result = _invoke_tool(mark_order_pending, {"order_id": int(id_match.group(1))})
+    elif (
+        any(
+            term in lowered
+            for term in (
+                "history",
+                "transaction",
+                "record",
+                "entry",
+                "paid orders",
+                "paid entries",
+                "pending orders",
+                "pending entries",
+                "unpaid orders",
+                "unpaid entries",
+                "payment status",
+                "all orders",
+                "all entries",
+                "all transactions",
+            )
+        )
+        or (
+            re.search(r"\b(?:paid|pending|unpaid)\b", lowered)
+            and (
+                any(phrase in lowered for phrase in ("how many", "how much", "count", "number of", "total"))
+                or re.search(r"\b(?:orders?|entries|records|transactions?)\b", lowered)
+            )
+        )
+        or ("how many" in lowered and re.search(r"\borders?\b", lowered))
+    ):
+        name_patterns = (
+            r"\b(?:history|transactions?|orders?|entries|records)\s+(?:for|of|with)\s+"
+            r"([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,2})",
+            r"^\s*(?:(?:show|list|give|get|find)\s+)?"
+            r"(?!(?:how|who|what|when|where|why|all|paid|pending|unpaid)\b)"
+            r"([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,2})"
+            r"(?:['’]s)?\s+(?:(?:order|transaction)\s+)?"
+            r"(?:history|transactions?|orders?|entries|records)\b",
+        )
+        customer = next(
+            (match.group(1).strip() for pattern in name_patterns if (match := re.search(pattern, user_text, re.I))),
+            None,
+        )
+        has_paid = bool(re.search(r"\bpaid\b", lowered))
+        has_pending = bool(re.search(r"\b(?:pending|unpaid)\b", lowered))
+        payment_status = (
+            "PAID" if has_paid and not has_pending
+            else "PENDING" if has_pending and not has_paid
+            else None
+        )
+        result = _invoke_tool(
+            get_order_history,
+            {"customer_name": customer, "payment_status": payment_status},
+        )
     elif any(
         word in lowered
         for word in [
@@ -459,7 +527,9 @@ def inquiry_agent(state: AgentState) -> dict:
         "balance; 'how much does X owe me?' asks for X's receivable balance. For 'how many' questions, "
         "report both the pending amount and entry count, and include contact count when asking how many "
         "people. Use get_ledger_summary or get_customer_balance for all balance/payable/receivable "
-        "questions, and other tools for sales or order-history questions. Always use tools for numbers; "
+        "questions; use get_order_history for saved paid/pending counts and transaction histories, "
+        "filtering by the requested contact/status and telling the user when history is paginated. "
+        "Use other tools for sales questions. Always use tools for numbers; "
         "never invent or infer a balance. State clearly whose perspective each amount is from. "
         "If a name matches multiple contacts, explain the ambiguity instead of choosing one.",
         AgentType.INQUIRY.value,

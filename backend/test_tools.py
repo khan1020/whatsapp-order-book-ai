@@ -1,13 +1,14 @@
 import unittest
-from unittest.mock import patch
+from unittest.mock import Mock, patch
 
+from langchain_core.messages import AIMessage, HumanMessage, ToolMessage
 from sqlalchemy import create_engine
 from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from database import Base, Customer, Order, OrderDirection, PaymentStatus
-from agents import _accounting_fallback, _keyword_route
-from tools import get_ledger_summary, is_money_message
+from agents import INQUIRY_TOOLS, _accounting_fallback, _keyword_route, _run_tool_agent
+from tools import get_ledger_summary, get_order_history, is_money_message
 
 
 class MoneyMessageTests(unittest.TestCase):
@@ -121,6 +122,100 @@ class LedgerSummaryTests(unittest.TestCase):
         self.assertIn("Pending receivable (others owe you): Rs. 160", result["messages"][0].content)
         self.assertIn("Pending payable (you owe others): Rs. 40", result["messages"][0].content)
 
+    def test_order_history_reports_paid_and_pending_counts_and_rows(self):
+        result = get_order_history.invoke(
+            {"payment_status": "ALL", "direction": "ALL"}
+        )
+
+        self.assertIn("Matching entries: 4; pending 3 (Rs. 200); paid 1 (Rs. 30)", result)
+        self.assertIn("Groceries (1 pc)", result)
+        self.assertIn("Paid item (1 pc)", result)
+
+    def test_order_history_filters_by_contact_and_paid_status(self):
+        result = get_order_history.invoke(
+            {"customer_name": "Ali", "payment_status": "PAID"}
+        )
+
+        self.assertIn("Matching entries: 1; pending 0 (Rs. 0); paid 1 (Rs. 30)", result)
+        self.assertIn("Alice | Paid item", result)
+        self.assertNotIn("Bob", result)
+
+    def test_order_history_returns_more_page_when_matches_exceed_limit(self):
+        result = get_order_history.invoke({"limit": 1, "offset": 1})
+
+        self.assertIn("Showing entries 2-2 of 4", result)
+        self.assertIn("request offset=2 to continue", result)
+
+    def test_order_history_reports_zero_counts_for_no_matches(self):
+        result = get_order_history.invoke(
+            {"customer_name": "Unknown", "payment_status": "PAID"}
+        )
+
+        self.assertIn("Matching entries: 0; pending 0 (Rs. 0); paid 0 (Rs. 0)", result)
+
+    def test_inquiry_fallback_returns_a_named_contact_history(self):
+        result = _accounting_fallback(
+            {"messages": []},
+            "Alice history",
+            [],
+            "InquiryAgent",
+        )
+
+        self.assertIn("Alice | Groceries", result["messages"][0].content)
+        self.assertNotIn("Bob |", result["messages"][0].content)
+
+    def test_inquiry_fallback_answers_paid_order_count(self):
+        result = _accounting_fallback(
+            {"messages": []},
+            "How many paid orders do I have?",
+            [],
+            "InquiryAgent",
+        )
+
+        self.assertIn("Matching entries: 1; pending 0 (Rs. 0); paid 1 (Rs. 30)", result["messages"][0].content)
+
+    def test_inquiry_fallback_answers_paid_count_without_order_noun(self):
+        result = _accounting_fallback(
+            {"messages": []},
+            "How many are paid?",
+            [],
+            "InquiryAgent",
+        )
+
+        self.assertIn("Matching entries: 1; pending 0 (Rs. 0); paid 1 (Rs. 30)", result["messages"][0].content)
+
+    def test_inquiry_agent_executes_history_tool_against_saved_orders(self):
+        tool_response = AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_order_history",
+                    "args": {"customer_name": "Alice"},
+                    "id": "history-call",
+                }
+            ],
+        )
+        final_response = AIMessage(content="Alice has three saved entries.")
+        bound_llm = Mock()
+        bound_llm.invoke.side_effect = [tool_response, final_response]
+        llm = Mock()
+        llm.bind_tools.return_value = bound_llm
+
+        with patch("agents.has_llm_key", return_value=True), patch(
+            "agents.get_llm", return_value=llm
+        ):
+            result = _run_tool_agent(
+                {"messages": [HumanMessage(content="Show Alice's history")]},
+                INQUIRY_TOOLS,
+                "Use the history tool.",
+                "InquiryAgent",
+            )
+
+        tool_messages = [message for message in result["messages"] if isinstance(message, ToolMessage)]
+        self.assertEqual(len(tool_messages), 1)
+        self.assertIn("Alice |", tool_messages[0].content)
+        self.assertNotIn("Bob |", tool_messages[0].content)
+
 
 class InquiryRoutingTests(unittest.TestCase):
     def test_routes_balance_and_direction_paraphrases_to_inquiry(self):
@@ -130,6 +225,10 @@ class InquiryRoutingTests(unittest.TestCase):
             "Show my total payable balance",
             "Who owes me money?",
             "Who should I pay?",
+            "Muneeb history",
+            "How many paid orders do I have?",
+            "How many are paid?",
+            "Show unpaid orders",
         )
         for question in examples:
             with self.subTest(question=question):
