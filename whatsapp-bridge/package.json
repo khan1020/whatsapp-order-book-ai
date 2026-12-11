@@ -1,0 +1,14 @@
+{
+  "name": "whatsapp-order-book-bridge",
+  "version": "1.0.0",
+  "description": "Free real-time WhatsApp Web bridge using Baileys for WhatsApp Order Book",
+  "main": "index.js",
+  "scripts": {
+    "start": "node index.js"
+  },
+  "dependencies": {
+    "@whiskeysockets/baileys": "^6.7.16",
+    "pino": "^9.6.0",
+    "qrcode-terminal": "^0.12.0"
+  }
+}

@@ -1,0 +1,576 @@
+import json
+import re
+from typing import Any, Dict, List, Optional
+
+from langchain_core.tools import tool
+from pydantic import BaseModel, Field
+from sqlalchemy.orm import joinedload
+
+from database import (
+    Customer,
+    Order,
+    OrderDirection,
+    PaymentStatus,
+    SessionLocal,
+    fetch_stats,
+    order_to_dict,
+)
+
+STOPWORDS = {
+    "ne",
+    "li",
+    "liya",
+    "liye",
+    "ki",
+    "ke",
+    "ka",
+    "hai",
+    "he",
+    "ho",
+    "hain",
+    "hein",
+    "tha",
+    "the",
+    "thi",
+    "payment",
+    "pending",
+    "paid",
+    "payed",
+    "bhejo",
+    "bhej",
+    "bheja",
+    "dein",
+    "do",
+    "chahiye",
+    "rs",
+    "rupees",
+    "rupee",
+    "pkr",
+    "and",
+    "the",
+    "for",
+    "of",
+    "a",
+    "an",
+    "order",
+    "please",
+    "pls",
+    "diya",
+    "de",
+    "received",
+    "bhai",
+    "bro",
+    "yaar",
+    "sir",
+    "boss",
+    "aapke",
+    "apke",
+    "mere",
+    "mera",
+    "mujhe",
+    "maine",
+    "humne",
+    "pass",
+    "pas",
+    "hoty",
+    "hote",
+    "hota",
+    "hoti",
+    "bantay",
+    "bante",
+    "lena",
+    "dena",
+    "dene",
+    "lene",
+}
+
+UNIT_WORDS = {
+    "kg",
+    "kilo",
+    "kilos",
+    "gm",
+    "gram",
+    "grams",
+    "liter",
+    "liters",
+    "litre",
+    "litres",
+    "piece",
+    "pieces",
+    "dozen",
+    "dozens",
+    "pcs",
+    "pc",
+    "packet",
+    "packets",
+    "pack",
+    "packs",
+    "box",
+    "boxes",
+    "bottle",
+    "bottles",
+}
+
+TRANSACTION_HINTS = {
+    "rs",
+    "rupee",
+    "rupees",
+    "pkr",
+    "udhar",
+    "udhari",
+    "easy",
+    "easyload",
+    "load",
+    "balance",
+    "hoty",
+    "hote",
+    "bantay",
+    "bante",
+    "bheja",
+    "li",
+    "liya",
+    "liye",
+    "paid",
+    "pending",
+    "payment",
+    "lena",
+    "dena",
+    "ki",
+    "ke",
+    "kg",
+    "kilo",
+    "liter",
+    "litre",
+    "dozen",
+    "packet",
+    "order",
+}
+
+
+class ParsedItem(BaseModel):
+    item_name: str
+    quantity: str
+    price: float
+
+
+class ParsedOrder(BaseModel):
+    customer_name: str
+    items: List[ParsedItem]
+    payment_status: str = "PENDING"
+    direction: str = "RECEIVABLE"
+    is_transaction: bool = True
+    confidence: float = Field(default=0.5, ge=0, le=1)
+    clarification: Optional[str] = None
+
+
+def _strip_whatsapp_prefix(text: str) -> tuple[str, Optional[str]]:
+    """Strip 'DD/MM/YYYY, HH:MM - Name: ' prefix if present."""
+    match = re.match(
+        r"^\d{1,2}/\d{1,2}/\d{2,4},\s*\d{1,2}:\d{2}(?:\s*[ap]m)?\s*-\s*([^:]+):\s*(.+)$",
+        text.strip(),
+        re.I,
+    )
+    if match:
+        return match.group(2).strip(), match.group(1).strip()
+    return text.strip(), None
+
+
+def _infer_direction(lowered: str, from_me: Optional[bool]) -> str:
+    # Explicit "I owe" / payable hints
+    if any(p in lowered for p in ("dene hain", "dena hai", "mujhe dene", "i owe")):
+        return "PAYABLE"
+    if any(p in lowered for p in ("lene hain", "lena hai", "mere pass", "they owe")):
+        if from_me is True:
+            return "RECEIVABLE"
+    # "aapke pass mere X hoty hein" -> speaker is saying "you hold my money"
+    if any(p in lowered for p in ("aapke pass mere", "apke pass mere", "mere pass aapke", "udhari liye", "udhar liye", "bheja tha", "diye the")):
+        if from_me is True:
+            return "RECEIVABLE"
+        if from_me is False:
+            return "PAYABLE"
+    return "RECEIVABLE"
+
+
+def _parse_with_regex(
+    text: str,
+    sender_name: Optional[str] = None,
+    from_me: Optional[bool] = None,
+) -> dict:
+    cleaned, prefix_sender = _strip_whatsapp_prefix(text)
+    effective_sender = sender_name or prefix_sender
+    lowered = cleaned.lower()
+    tokens = re.findall(r"[A-Za-z]+|\d+(?:\.\d+)?", cleaned)
+    numbers = [float(n) for n in re.findall(r"\d+(?:\.\d+)?", lowered)]
+
+    has_hint = any(word in lowered for word in TRANSACTION_HINTS)
+    if not numbers or (not has_hint and len(tokens) > 8):
+        return {
+            "customer_name": effective_sender or "Unknown",
+            "items": [],
+            "payment_status": "PENDING",
+            "direction": "RECEIVABLE",
+            "is_transaction": False,
+            "confidence": 0.1,
+            "clarification": "Not an order or money transaction.",
+        }
+
+    qty_match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(kg|kilo|kilos|gm|gram|grams|liter|liters|litre|litres|piece|pieces|dozen|dozens|pcs|pc|packet|packets|pack|packs|box|boxes|bottle|bottles)\b",
+        lowered,
+    )
+    quantity = f"{qty_match.group(1)} {qty_match.group(2)}" if qty_match else "1 pc"
+
+    price_match = re.search(
+        r"(?:rs\.?|rupees?|pkr|₹)\s*(\d+(?:\.\d+)?)|(\d+(?:\.\d+)?)\s*(?:rs\.?|rupees?|pkr|₹)|(?:ki|ke|mere)\s+(\d+(?:\.\d+)?)",
+        lowered,
+    )
+    if price_match:
+        price = float(next(g for g in price_match.groups() if g))
+    else:
+        qty_num = float(qty_match.group(1)) if qty_match else None
+        non_qty_nums = [n for n in numbers if n != qty_num] if qty_num is not None and len(numbers) > 1 else numbers
+        price = non_qty_nums[-1] if non_qty_nums else 0.0
+
+    # Determine customer/contact name
+    customer_name = "Unknown"
+    if effective_sender and effective_sender.strip():
+        customer_name = effective_sender.strip()
+    else:
+        for token in tokens:
+            low = token.lower()
+            if token.isalpha() and low not in STOPWORDS and low not in UNIT_WORDS:
+                customer_name = token.capitalize()
+                break
+
+    qty_words = {qty_match.group(1), qty_match.group(2)} if qty_match else set()
+
+    # Special named reasons for personal/udhari messages
+    if "easy load" in lowered or "easyload" in lowered:
+        item_name = "Easy Load"
+    elif "udhari" in lowered or "udhar" in lowered:
+        item_name = "Udhari"
+    else:
+        item_parts = []
+        skipped_name = bool(effective_sender)
+        for token in tokens:
+            low = token.lower()
+            if not skipped_name and token.isalpha() and low not in STOPWORDS and low not in UNIT_WORDS:
+                skipped_name = True
+                continue
+            if low in STOPWORDS or low in qty_words or low in UNIT_WORDS:
+                continue
+            if re.fullmatch(r"\d+(?:\.\d+)?", token):
+                continue
+            if token.isalpha():
+                item_parts.append(low)
+        item_name = " ".join(item_parts).strip() or "Amount"
+
+    payment_status = "PENDING"
+    if any(word in lowered for word in ["paid", "payed", "clear", "settled", "wapas kar diye", "de diya"]):
+        if "unpaid" not in lowered and "pending" not in lowered:
+            payment_status = "PAID"
+
+    direction = _infer_direction(lowered, from_me)
+
+    confidence = 0.4
+    if customer_name != "Unknown":
+        confidence += 0.2
+    if item_name not in {"Item", "Amount"}:
+        confidence += 0.2
+    if price > 0:
+        confidence += 0.2
+
+    return {
+        "customer_name": customer_name,
+        "items": [{"item_name": item_name, "quantity": quantity, "price": price}],
+        "payment_status": payment_status,
+        "direction": direction,
+        "is_transaction": True,
+        "confidence": min(confidence, 1.0),
+        "clarification": None
+        if customer_name != "Unknown" and price > 0
+        else "Need a person name and an amount before I can save this.",
+    }
+
+
+def _parse_with_llm(
+    text: str,
+    sender_name: Optional[str] = None,
+    from_me: Optional[bool] = None,
+) -> Optional[dict]:
+    from llm import get_llm, has_llm_key
+
+    if not has_llm_key():
+        return None
+    try:
+        llm = get_llm()
+        structured = llm.with_structured_output(ParsedOrder)
+        context_note = ""
+        if sender_name is not None or from_me is not None:
+            who = "the shop owner / user (outgoing)" if from_me else f"contact '{sender_name or 'Unknown'}' (incoming)"
+            context_note = f"\nWhatsApp metadata: message sent by {who}; contact name is '{sender_name or 'Unknown'}'."
+        result = structured.invoke(
+            [
+                {
+                    "role": "system",
+                    "content": (
+                        "Extract orders, easy-load, or udhari (money owed) from Roman Urdu / English WhatsApp messages.\n"
+                        "Rules:\n"
+                        "- If casual chat with no order or money amount (e.g. 'hi', 'kya haal hai'), set is_transaction=False.\n"
+                        "- direction='RECEIVABLE' if the contact owes the user (e.g. customer ordered goods, or user sent 'bhai aapke pass mere 200 hoty hein easy load bheja tha').\n"
+                        "- direction='PAYABLE' if the user owes the contact (e.g. contact sent 'bro aapke pass mere 5000 hoty hein udhari liye the').\n"
+                        "- payment_status must be 'PAID' or 'PENDING'.\n"
+                        "- Use the WhatsApp contact name when the message says 'bhai'/'bro'/'aapke'."
+                        + context_note
+                    ),
+                },
+                {"role": "user", "content": text},
+            ]
+        )
+        return result.model_dump()
+    except Exception:
+        return None
+
+
+def parse_message_structured(
+    text: str,
+    sender_name: Optional[str] = None,
+    from_me: Optional[bool] = None,
+) -> dict:
+    return _parse_with_llm(text, sender_name=sender_name, from_me=from_me) or _parse_with_regex(
+        text, sender_name=sender_name, from_me=from_me
+    )
+
+
+@tool
+def is_money_message(text: str) -> bool:
+    """Return True if the message looks like a financial transaction.
+
+    Heuristic:
+    * Contains any of the TRANSACTION_HINTS defined in agents.py
+    * OR contains a currency symbol/keyword (rs, rupees, pkr, ₹) followed by a number
+    * OR contains a number together with a unit word (kg, pcs, etc.) and a money hint
+    """
+    lowered = text.lower()
+    # quick check for money keywords
+    if any(hint in lowered for hint in (
+        "rs", "rupee", "rupees", "pkr", "₹", "paid", "pending", "udhar", "udhari",
+        "load", "easyload", "easy load"
+    )):
+        # ensure there's a number present
+        if re.search(r"\d+", lowered):
+            return True
+    return False
+
+@tool
+def parse_roman_urdu_order(text: str) -> str:
+    """Parse Roman Urdu / mixed WhatsApp text into structured order or udhari JSON."""
+    return json.dumps(parse_message_structured(text))
+
+
+def save_order(
+    customer_name: str,
+    items: List[Dict[str, Any]],
+    payment_status: str = "PENDING",
+    raw_text: str = "",
+    direction: str = "RECEIVABLE",
+    source: str = "chat",
+    phone: Optional[str] = None,
+) -> str:
+    db = SessionLocal()
+    try:
+        clean_name = customer_name.strip() or "Unknown"
+        customer = db.query(Customer).filter(Customer.name.ilike(clean_name)).first()
+        if not customer:
+            display_name = clean_name if any(c.isupper() for c in clean_name) else clean_name.title()
+            customer = Customer(name=display_name, phone=phone)
+            db.add(customer)
+            db.commit()
+            db.refresh(customer)
+        elif phone and not customer.phone:
+            customer.phone = phone
+            db.commit()
+
+        total_price = sum(float(item.get("price", 0) or 0) for item in items)
+        status_enum = (
+            PaymentStatus.PAID if str(payment_status).upper() == "PAID" else PaymentStatus.PENDING
+        )
+        dir_enum = (
+            OrderDirection.PAYABLE
+            if str(direction).upper() == "PAYABLE"
+            else OrderDirection.RECEIVABLE
+        )
+        saved_ids = []
+        for item in items:
+            order = Order(
+                customer_id=customer.id,
+                raw_text=raw_text,
+                item_name=item.get("item_name") or "Item",
+                quantity=item.get("quantity") or "1 pc",
+                price=float(item.get("price") or 0),
+                payment_status=status_enum,
+                direction=dir_enum,
+                source=source,
+            )
+            db.add(order)
+            db.flush()
+            saved_ids.append(order.id)
+        db.commit()
+        dir_label = "Lena hai (Receivable)" if dir_enum == OrderDirection.RECEIVABLE else "Dena hai (Payable)"
+        return (
+            f"Saved #{', #'.join(map(str, saved_ids))} for {customer.name} "
+            f"(Rs. {total_price:.0f}, {status_enum.value}, {dir_label})."
+        )
+    except Exception as exc:
+        db.rollback()
+        return f"Error saving order: {exc}"
+    finally:
+        db.close()
+
+
+
+
+
+
+@tool
+def get_unpaid_orders(customer_name: Optional[str] = None) -> str:
+    """List pending (unpaid) orders and udhari balances, optionally filtered by customer name."""
+    db = SessionLocal()
+    try:
+        query = (
+            db.query(Order)
+            .options(joinedload(Order.customer))
+            .join(Customer)
+            .filter(Order.payment_status == PaymentStatus.PENDING)
+        )
+        if customer_name:
+            query = query.filter(Customer.name.ilike(f"%{customer_name.strip()}%"))
+        orders = query.order_by(Order.created_at.desc()).all()
+        if not orders:
+            suffix = f" for {customer_name}" if customer_name else ""
+            return f"No pending balances found{suffix}."
+
+        lines = ["Pending entries:"]
+        rec_total = 0.0
+        pay_total = 0.0
+        for order in orders:
+            dir_val = order.direction.value if isinstance(order.direction, OrderDirection) else str(order.direction or "RECEIVABLE")
+            tag = "Lena hai" if dir_val == "RECEIVABLE" else "Dena hai"
+            lines.append(
+                f"- #{order.id} [{tag}] {order.customer.name}: {order.item_name} "
+                f"({order.quantity}) — Rs. {order.price:.0f}"
+            )
+            if dir_val == "PAYABLE":
+                pay_total += order.price
+            else:
+                rec_total += order.price
+        lines.append(f"\nTo receive (Lena hai): Rs. {rec_total:.0f}")
+        lines.append(f"To pay (Dena hai): Rs. {pay_total:.0f}")
+        return "\n".join(lines)
+    finally:
+        db.close()
+
+
+@tool
+def get_customer_balance(customer_name: str) -> str:
+    """Return how much a named customer owes or is owed."""
+    return get_unpaid_orders.invoke({"customer_name": customer_name})
+
+
+@tool
+def get_sales_summary() -> str:
+    """Today's sales, pending receivables, payables, and unpaid customer count."""
+    stats = fetch_stats()
+    return (
+        f"Today's sales: Rs. {stats['total_sales_today']:.0f}\n"
+        f"Paid today: Rs. {stats['paid_today']:.0f}\n"
+        f"To receive (Lena hai): Rs. {stats['total_receivable']:.0f}\n"
+        f"To pay (Dena hai): Rs. {stats['total_payable']:.0f}\n"
+        f"Unpaid contacts: {stats['unpaid_customer_count']}\n"
+        f"All-time entries: {stats['total_orders']}"
+    )
+
+
+@tool
+def mark_order_paid(order_id: int) -> str:
+    """Mark a specific order as PAID by its ID."""
+    return set_order_status(order_id, "PAID")
+
+
+@tool
+def mark_order_pending(order_id: int) -> str:
+    """Mark a specific order as PENDING by its ID."""
+    return set_order_status(order_id, "PENDING")
+
+
+def set_order_status(order_id: int, status: str) -> str:
+    db = SessionLocal()
+    try:
+        order = (
+            db.query(Order)
+            .options(joinedload(Order.customer))
+            .filter(Order.id == order_id)
+            .first()
+        )
+        if not order:
+            return f"Order ID {order_id} not found."
+        order.payment_status = PaymentStatus(status.upper())
+        db.commit()
+        return (
+            f"Order #{order_id} ({order.item_name} for {order.customer.name}) "
+            f"marked as {order.payment_status.value}."
+        )
+    except Exception as exc:
+        db.rollback()
+        return f"Error: {exc}"
+    finally:
+        db.close()
+
+
+def delete_order(order_id: int) -> str:
+    db = SessionLocal()
+    try:
+        order = db.query(Order).filter(Order.id == order_id).first()
+        if not order:
+            return f"Order ID {order_id} not found."
+        db.delete(order)
+        db.commit()
+        return f"Deleted order #{order_id}."
+    except Exception as exc:
+        db.rollback()
+        return f"Error: {exc}"
+    finally:
+        db.close()
+
+
+@tool
+def get_all_orders() -> str:
+    """Retrieve all orders for a dashboard-style listing."""
+    db = SessionLocal()
+    try:
+        orders = (
+            db.query(Order)
+            .options(joinedload(Order.customer))
+            .order_by(Order.created_at.desc())
+            .all()
+        )
+        if not orders:
+            return "No orders found."
+        lines = ["All entries:"]
+        for order in orders:
+            flag = "PAID" if order.payment_status == PaymentStatus.PAID else "PENDING"
+            dir_val = order.direction.value if isinstance(order.direction, OrderDirection) else str(order.direction or "RECEIVABLE")
+            created = order.created_at.strftime("%Y-%m-%d") if order.created_at else ""
+            lines.append(
+                f"#{order.id} | {order.customer.name} | {order.item_name} "
+                f"({order.quantity}) | Rs. {order.price:.0f} | {dir_val} | {flag} | {created}"
+            )
+        return "\n".join(lines)
+    finally:
+        db.close()
+
+
+def list_orders_structured(status: Optional[str] = None, direction: Optional[str] = None) -> list[dict]:
+    from database import fetch_orders
+
+    return fetch_orders(status, direction)

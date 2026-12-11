@@ -1,0 +1,169 @@
+# WhatsApp Order Book - Final Capstone Project
+
+A full-stack AI application that transforms messy WhatsApp chat exports (Roman Urdu/English mixed) into structured order management with payment tracking.
+
+## 🏗️ Architecture
+
+```
+┌─────────────┐     ┌─────────────┐     ┌──────────────────┐
+│  Frontend   │────▶│   Backend   │────▶│  LangGraph       │
+│  (Streamlit)│     │  (FastAPI)  │     │  + MemorySaver   │
+└─────────────┘     └─────────────┘     └────────┬─────────┘
+                                                  │
+                    ┌─────────────┐     ┌─────────▼─────────┐
+                    │  Database   │◀────│  Supervisor       │
+                    │  (SQLite)   │     │  ├─ ParsingAgent  │
+                    └─────────────┘     │  ├─ AccountingAgent│
+                                        │  └─ InquiryAgent  │
+                                        └──────────────────┘
+```
+
+## 📁 Project Structure
+
+```
+├── docs/
+│   ├── 1-TRD.md           # Technical Requirement Document
+│   ├── 2-PRD.md           # Product Requirements Document
+│   ├── 3-HLD.md           # High Level Design
+│   ├── 4-LLD.md           # Low Level Design & Schema
+│   └── 5-UI_UX_Brief.md   # UI/UX Brief
+├── backend/
+│   ├── main.py            # FastAPI Server
+│   ├── agents.py          # LangGraph Supervisor & Sub-Agents
+│   ├── tools.py           # Agent Tools (DB, Parsing)
+│   ├── llm.py             # LLM Provider Loader (Anthropic / OpenAI)
+│   ├── database.py        # SQLAlchemy Models & Queries
+│   ├── schemas.py         # Pydantic Schemas
+│   └── requirements.txt
+├── frontend/
+│   ├── app.py             # Streamlit Entrypoint & Navigation
+│   ├── api_client.py      # FastAPI HTTP Client
+│   ├── .streamlit/
+│   │   └── config.toml    # Light/Dark WhatsApp Theme
+│   ├── app_pages/
+│   │   ├── chat.py        # Chat, Batch Import & Agent Trace
+│   │   ├── dashboard.py   # KPIs, ECharts, Order Cards & Table
+│   │   └── settings.py    # API Health & Thread Memory
+│   └── requirements.txt
+├── .env.example           # Environment Variables Template
+└── README.md
+```
+
+## 🚀 Quick Start
+
+### Prerequisites
+- Python 3.10+
+- Node.js 18+ (for the free real-time WhatsApp Baileys bridge)
+- Free API Key for Google Gemini (`GEMINI_API_KEY`) or Groq (`GROQ_API_KEY`), or Anthropic/OpenAI (optional; regex fallback also works)
+
+### 1. Backend Setup
+```bash
+cd backend
+pip install -r requirements.txt
+cp ../.env.example .env
+# Edit .env and add your ANTHROPIC_API_KEY or OPENAI_API_KEY
+python main.py
+```
+Backend runs on `http://localhost:8000` - API docs at `http://localhost:8000/docs`
+
+### 2. Frontend Setup
+```bash
+cd frontend
+pip install -r requirements.txt
+streamlit run app.py
+```
+Frontend runs on `http://localhost:8501`
+
+### 3. Real-Time WhatsApp Bridge (Free, via Baileys)
+```bash
+cd whatsapp-bridge
+npm install
+npm start
+```
+Scan the QR code in your terminal with **WhatsApp → Linked Devices**. Both incoming and outgoing messages are forwarded in real time to `http://localhost:8000/api/webhook/whatsapp`, parsed by LangGraph, and saved to SQLite.
+
+## 🤖 Multi-Agent System
+
+### Supervisor Agent
+Routes incoming requests to the appropriate specialized agent based on intent classification.
+
+### ParsingAgent
+Specialized in extracting structured order data from Roman Urdu / mixed language WhatsApp text.
+- Handles: "Ali ne 2kg sugar li 200 ki"
+- Extracts: customer, item, quantity, price, payment status
+
+### AccountingAgent
+Performs database operations:
+- Save new orders
+- Mark orders as PAID
+- Query pending/unpaid orders
+- Show all orders (dashboard)
+
+### InquiryAgent
+Answers balances and sales questions with its own tools (`get_customer_balance`, `get_sales_summary`).
+
+## 💬 Example Interactions
+
+| User Input | Agent Flow | Result |
+|------------|------------|--------|
+| `"Ahmad 2kg atta 150 pending"` | Supervisor → ParsingAgent → AccountingAgent | Order saved to DB |
+| `"Show pending orders"` | Supervisor → AccountingAgent | Lists unpaid orders |
+| `"Mark order #5 paid"` | Supervisor → AccountingAgent | Updates DB |
+| `"How much does Bilal owe?"` | Supervisor → InquiryAgent → AccountingAgent | Returns Bilal's pending total |
+
+## 📊 Features
+
+- ✅ **Roman Urdu Parsing**: Handles mixed-language WhatsApp text
+- ✅ **Multi-Agent Architecture**: LangGraph Supervisor with specialized sub-agents
+- ✅ **Persistent Memory**: Conversation state via LangGraph Checkpointer
+- ✅ **Payment Tracking**: Toggle between PAID/PENDING
+- ✅ **Dashboard UI**: KPI cards, ECharts analytics, Cards/Table view, paid/pending toggles, natural-language search, Light/Dark theme
+- ✅ **Confirmation loop**: Parser asks before saving a new order
+- ✅ **Checkpointer**: LangGraph `MemorySaver` keyed by `thread_id`
+- ✅ **REST API**: FastAPI backend with OpenAPI docs
+- ✅ **Extensible Design**: Easy to add new agents/tools
+
+## 📝 Documentation Requirements (Capstone)
+
+All required documents are in the `docs/` folder:
+1. Technical Requirement Document (TRD)
+2. Product Requirements Document (PRD)
+3. High Level Design (HLD) with Architecture Diagram
+4. Low Level Design (LLD) with Database Schema & API Specs
+5. UI/UX Brief
+
+## 🎯 Grading Rubric Alignment
+
+| Rubric Criteria | Implementation |
+|-----------------|----------------|
+| LangGraph Supervisor & Sub-Agents (35%) | `backend/agents.py` - 4 agents with routing |
+| FastAPI Backend & State/Memory (25%) | `backend/main.py` - REST API + LangGraph checkpointer |
+| Frontend UI & Integration (20%) | `frontend/app.py` - Streamlit with agent indicators |
+| GitHub Repo, Docs & Video (20%) | This repo + `docs/` folder |
+
+## 🔧 Configuration
+
+Copy `.env.example` to `.env` and configure:
+```env
+ANTHROPIC_API_KEY=your_key_here
+# OR
+OPENAI_API_KEY=your_key_here
+DATABASE_URL=sqlite:///./sql_app.db
+PORT=8000
+```
+
+## 📦 Deployment Notes & Free Demo Setup
+
+For free cloud deployment (Render + Neon Postgres + Streamlit Cloud):
+1. **Database**: Use a free PostgreSQL instance (e.g., [Neon](https://neon.tech) or Supabase). Set `DATABASE_URL` in your backend environment variables (supports standard `postgres://` or `postgresql://` connection strings).
+2. **Backend (FastAPI)**: Deploy to Render or Railway. Set build command `pip install -r requirements.txt` and start command `python main.py`.
+3. **Frontend (Streamlit)**: Deploy to Streamlit Community Cloud. Add your deployed backend URL in Streamlit Cloud secrets (`API_BASE_URL = "https://your-backend.onrender.com"`).
+4. **WhatsApp Bridge**: Run locally (`cd whatsapp-bridge && npm start`) and point it to your deployed backend. Scan the QR code.
+   - *Note on Baileys sessions*: If you get a `MessageCounterError` during session sync, clear local auth state with `rm -rf auth_info` and restart.
+5. **Privacy & Security**: Incoming webhook messages pass through an early financial classifier (`is_money_message`), dropping casual or private chats to protect sensitive user data. Customer phone numbers are automatically linked to orders.
+
+## 👨‍💻 Author
+
+Final Capstone Project - Full-Stack Multi-Agent AI Application
+- **Course**: Python for AI (100 marks)
+- **Framework**: LangGraph Supervisor Architecture

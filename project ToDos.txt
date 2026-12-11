@@ -1,0 +1,48 @@
+Final Capstone Project: Full-Stack Multi-Agent AI Application (LangGraph Supervisor)
+Python for AI · 100 marks
+Assignment Details
+Objective:
+Build and deploy a full-stack AI application powered by a LangGraph multi-agent system. Your app must solve a real-world problem (e.g., Research Assistant, Travel Planner, E-Commerce Support, or Finance Advisor) using a Supervisor-Subagent architecture.
+
+Core Technical Requirements:
+
+1. Multi-Agent System (LangGraph Supervisor):
+- Implement a central Supervisor Agent that routes queries and orchestrates execution.
+- Build at least 2 specialized Sub-Agents with distinct roles and tool bindings (e.g., Web Search/RAG Agent, Database/API Action Agent, Data Analysis Agent).
+- Include state management, conversation memory (Checkpointer), and error handling.
+
+2. Backend API (FastAPI):
+- Expose the LangGraph workflow via clean REST endpoints (optional SSE/WebSocket streaming).
+- Use Pydantic for structured request/response validation.
+
+3. Frontend Application:
+- Build a responsive web UI (React, Next.js, Vue, or Streamlit/Chainlit) connected to your FastAPI backend.
+- Display chat interactions and clearly indicate which sub-agent or tool is handling the request.
+
+4. Code Quality & Docs:
+- Host clean, modular code in a public GitHub repo with `.env.example` (no hardcoded API keys).
+- Include a clear README.md with setup steps, an architecture diagram, and sample prompts.
+
+Submission Guidelines:
+Upload a single PDF (under 10 MB) containing:
+1. Clickable GitHub Repository link (and live URL, if deployed).
+2. System Architecture Diagram (Supervisor, Sub-Agents, Tools, Backend, Frontend).
+3. Screenshots of the working Frontend UI showing multi-agent routing.
+4. Link to a 2–3 minute Loom/Google Drive video walkthrough.
+
+Grading Rubric (100 Marks):
+- LangGraph Supervisor & Sub-Agents Logic: 35 Marks
+- FastAPI Backend & State/Memory: 25 Marks
+- Frontend UI & Integration: 20 Marks
+- GitHub Repo, Docs & Video Walkthrough: 20 Marks
+
+
+
+These docments are required for the project you're building.
+
+Technical Requirement Document
+Product Requirements
+UI/UX Brief
+Backend Scema
+High Level Design
+Low Level Design

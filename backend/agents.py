@@ -1,0 +1,385 @@
+import json
+import re
+from typing import Annotated, Any, Dict, List, Literal, Optional, TypedDict
+
+from langchain_core.messages import AIMessage, BaseMessage, HumanMessage, SystemMessage, ToolMessage
+from langchain_core.prompts import ChatPromptTemplate, MessagesPlaceholder
+from langgraph.checkpoint.memory import MemorySaver
+from langgraph.graph import END, StateGraph
+from langgraph.graph.message import add_messages
+
+from llm import get_llm, has_llm_key
+from schemas import AgentType
+from tools import (
+    add_order_to_db,
+    get_all_orders,
+    get_customer_balance,
+    get_sales_summary,
+    get_unpaid_orders,
+    mark_order_paid,
+    mark_order_pending,
+    parse_message_structured,
+)
+
+ACCOUNTING_TOOLS = [
+    add_order_to_db,
+    get_unpaid_orders,
+    mark_order_paid,
+    mark_order_pending,
+    get_all_orders,
+    get_sales_summary,
+]
+INQUIRY_TOOLS = [get_customer_balance, get_unpaid_orders, get_sales_summary, get_all_orders]
+TOOL_MAP = {tool.name: tool for tool in ACCOUNTING_TOOLS + INQUIRY_TOOLS}
+
+AFFIRM = {"yes", "y", "haan", "han", "ha", "save", "ok", "okay", "ji", "sahi", "confirm"}
+DENY = {"no", "n", "nahi", "nahin", "cancel", "discard", "mat"}
+
+
+class AgentState(TypedDict):
+    messages: Annotated[List[BaseMessage], add_messages]
+    next_agent: str
+    order_data: Optional[Dict[str, Any]]
+    pending_order: Optional[Dict[str, Any]]
+    active_agent: str
+    auto_save: bool
+    agent_trace: List[str]
+    needs_confirmation: bool
+    sender_name: Optional[str]
+    from_me: Optional[bool]
+    source: Optional[str]
+    phone: Optional[str]
+
+
+def _last_human_text(messages: List[BaseMessage]) -> str:
+    for message in reversed(messages):
+        if isinstance(message, HumanMessage):
+            return message.content if isinstance(message.content, str) else str(message.content)
+    return ""
+
+
+def _keyword_route(text: str, pending_order: Optional[dict]) -> str:
+    lowered = text.lower().strip()
+    if pending_order and (lowered in AFFIRM or lowered in DENY):
+        return "AccountingAgent"
+    inquiry_hints = (
+        "how much",
+        "kitna",
+        "total sales",
+        "summary",
+        "report",
+        "owe",
+        "owes",
+        "outstanding",
+        "statistics",
+        "stats",
+    )
+    accounting_hints = (
+        "mark paid",
+        "mark pending",
+        "unpaid",
+        "pending orders",
+        "show orders",
+        "all orders",
+        "dashboard",
+        "list orders",
+    )
+    if any(hint in lowered for hint in inquiry_hints):
+        return "InquiryAgent"
+    if any(hint in lowered for hint in accounting_hints):
+        return "AccountingAgent"
+    return "ParsingAgent"
+
+
+def supervisor_agent(state: AgentState) -> dict:
+    messages = state["messages"]
+    last_message = _last_human_text(messages)
+    pending = state.get("pending_order")
+    is_confirm_reply = bool(pending and last_message.lower().strip() in (AFFIRM | DENY))
+
+    agent_name = _keyword_route(last_message, pending)
+    if has_llm_key() and not is_confirm_reply:
+        try:
+            llm = get_llm()
+            routing_messages = [
+                m
+                for m in messages[-6:]
+                if isinstance(m, (HumanMessage, AIMessage)) and not getattr(m, "tool_calls", None)
+            ]
+            routing_prompt = ChatPromptTemplate.from_messages(
+                [
+                    (
+                        "system",
+                        "You route shop-owner messages for a WhatsApp Order Book.\n"
+                        "ParsingAgent: new order text in Roman Urdu/English.\n"
+                        "AccountingAgent: save/confirm, mark paid, list or update orders.\n"
+                        "InquiryAgent: totals, who owes what, business questions.\n"
+                        "Reply with ONLY one of: ParsingAgent, AccountingAgent, InquiryAgent.",
+                    ),
+                    MessagesPlaceholder(variable_name="messages"),
+                ]
+            )
+            response = (routing_prompt | llm).invoke({"messages": routing_messages})
+            candidate = response.content.strip().split()[0].strip(".,")
+            if candidate in {"ParsingAgent", "AccountingAgent", "InquiryAgent"}:
+                agent_name = candidate
+        except Exception:
+            pass
+
+    update: dict[str, Any] = {
+        "next_agent": agent_name,
+        "active_agent": AgentType.SUPERVISOR.value,
+        "agent_trace": [f"Supervisor routed to {agent_name}"],
+        "needs_confirmation": False,
+    }
+    if pending and not is_confirm_reply:
+        update["pending_order"] = None
+    return update
+
+
+def parsing_agent(state: AgentState) -> dict:
+    user_text = _last_human_text(state["messages"])
+    if not user_text:
+        return {
+            "messages": [AIMessage(content="No input to parse.", name="ParsingAgent")],
+            "active_agent": AgentType.PARSING.value,
+            "agent_trace": list(state.get("agent_trace") or []) + ["ParsingAgent: nothing to parse"],
+        }
+
+    trace = list(state.get("agent_trace") or [])
+    parsed = parse_message_structured(
+        user_text,
+        sender_name=state.get("sender_name"),
+        from_me=state.get("from_me"),
+    )
+
+    if not parsed.get("is_transaction", True):
+        return {
+            "messages": [
+                AIMessage(
+                    content=parsed.get("clarification") or "Not an order or money transaction.",
+                    name="ParsingAgent",
+                )
+            ],
+            "order_data": parsed,
+            "pending_order": None,
+            "active_agent": AgentType.PARSING.value,
+            "agent_trace": trace + ["ParsingAgent skipped non-transaction message"],
+            "needs_confirmation": False,
+        }
+
+    clarification = parsed.get("clarification")
+    items = parsed.get("items") or []
+    price = sum(float(item.get("price") or 0) for item in items)
+    customer = parsed.get("customer_name") or "Unknown"
+    direction = parsed.get("direction", "RECEIVABLE")
+    source = state.get("source") or "chat"
+
+    if clarification and (customer == "Unknown" or price <= 0):
+        return {
+            "messages": [AIMessage(content=clarification, name="ParsingAgent")],
+            "order_data": parsed,
+            "pending_order": None,
+            "active_agent": AgentType.PARSING.value,
+            "agent_trace": trace + ["ParsingAgent asked for clarification"],
+            "needs_confirmation": False,
+        }
+
+    item_labels = ", ".join(
+        f"{item.get('quantity', '')} {item.get('item_name', 'item')}".strip() for item in items
+    )
+    status = parsed.get("payment_status", "PENDING")
+    parsed["raw_text"] = user_text
+    parsed["source"] = source
+
+    if state.get("auto_save"):
+        save_result = add_order_to_db.invoke(
+            {
+                "customer_name": customer,
+                "items": items,
+                "payment_status": status,
+                "raw_text": user_text,
+                "direction": direction,
+                "source": source,
+                "phone": state.get("phone"),
+            }
+        )
+        return {
+            "messages": [AIMessage(content=save_result, name="ParsingAgent")],
+            "order_data": parsed,
+            "pending_order": None,
+            "active_agent": AgentType.PARSING.value,
+            "agent_trace": trace + ["ParsingAgent extracted entry", "Accounting tool saved entry"],
+            "needs_confirmation": False,
+        }
+
+    dir_label = "Lena hai · Receivable" if direction == "RECEIVABLE" else "Dena hai · Payable"
+    question = (
+        f"I found an entry for **{customer}** ({item_labels}, Rs. {price:.0f}, {status}, {dir_label}). "
+        "Save it?"
+    )
+    return {
+        "messages": [AIMessage(content=question, name="ParsingAgent")],
+        "order_data": parsed,
+        "pending_order": {**parsed, "phone": state.get("phone")},
+        "active_agent": AgentType.PARSING.value,
+        "agent_trace": trace + ["ParsingAgent extracted entry and asked to confirm"],
+        "needs_confirmation": True,
+    }
+
+
+def _run_tool_agent(state: AgentState, tools: list, system_prompt: str, agent_label: str) -> dict:
+    user_text = _last_human_text(state["messages"])
+    pending = state.get("pending_order")
+    trace = list(state.get("agent_trace") or [])
+
+    if pending and user_text.lower().strip() in DENY:
+        return {
+            "messages": [AIMessage(content="Okay, I did not save that order.", name=agent_label)],
+            "pending_order": None,
+            "active_agent": AgentType.ACCOUNTING.value,
+            "agent_trace": trace + [f"{agent_label}: discarded pending order"],
+            "needs_confirmation": False,
+        }
+
+    if pending and user_text.lower().strip() in AFFIRM:
+        result = add_order_to_db.invoke(
+            {
+                "customer_name": pending.get("customer_name", "Unknown"),
+                "items": pending.get("items") or [],
+                "payment_status": pending.get("payment_status", "PENDING"),
+                "raw_text": pending.get("raw_text", user_text),
+                "direction": pending.get("direction", "RECEIVABLE"),
+                "source": pending.get("source", "chat"),
+                "phone": pending.get("phone"),
+            }
+        )
+        return {
+            "messages": [AIMessage(content=result, name=agent_label)],
+            "pending_order": None,
+            "active_agent": AgentType.ACCOUNTING.value,
+            "agent_trace": trace + [f"{agent_label}: saved confirmed order"],
+            "needs_confirmation": False,
+        }
+
+    if has_llm_key():
+        try:
+            llm = get_llm().bind_tools(tools)
+            ai_msg = llm.invoke([SystemMessage(content=system_prompt), *state["messages"]])
+            if getattr(ai_msg, "tool_calls", None):
+                tool_messages = []
+                for call in ai_msg.tool_calls:
+                    tool = TOOL_MAP.get(call["name"])
+                    if not tool:
+                        output = f"Unknown tool {call['name']}"
+                    else:
+                        output = tool.invoke(call["args"])
+                    tool_messages.append(
+                        ToolMessage(content=str(output), tool_call_id=call["id"])
+                    )
+                    trace.append(f"{agent_label} used {call['name']}")
+                summary = llm.invoke(
+                    [SystemMessage(content=system_prompt), *state["messages"], ai_msg, *tool_messages]
+                )
+                return {
+                    "messages": [ai_msg, *tool_messages, summary],
+                    "active_agent": agent_label,
+                    "agent_trace": trace,
+                    "needs_confirmation": False,
+                }
+            return {
+                "messages": [ai_msg],
+                "active_agent": agent_label,
+                "agent_trace": trace + [f"{agent_label} answered without tools"],
+                "needs_confirmation": False,
+            }
+        except Exception as exc:
+            trace.append(f"{agent_label} LLM error, using fallback: {exc}")
+
+    return _accounting_fallback(state, user_text, trace, agent_label)
+
+
+def _accounting_fallback(state: AgentState, user_text: str, trace: list, agent_label: str) -> dict:
+    lowered = user_text.lower()
+    id_match = re.search(r"order\s*#?\s*(\d+)", lowered)
+
+    if "mark paid" in lowered or ("paid" in lowered and "order" in lowered and id_match):
+        if id_match:
+            result = mark_order_paid.invoke({"order_id": int(id_match.group(1))})
+        else:
+            result = "Please specify an order ID, for example: mark order #5 paid."
+    elif "pending" in lowered and "mark" in lowered and id_match:
+        result = mark_order_pending.invoke({"order_id": int(id_match.group(1))})
+    elif any(word in lowered for word in ["owe", "owes", "kitna"]):
+        name_match = re.search(r"(?:does|did|has)\s+([A-Za-z]+)\s+owe", user_text, re.I)
+        customer = name_match.group(1) if name_match else None
+        if not customer:
+            tokens = user_text.split()
+            customer = next((t for t in tokens if t[:1].isupper() and t.lower() not in {"how", "does"}), None)
+        result = get_unpaid_orders.invoke({"customer_name": customer})
+    elif "pending" in lowered or "unpaid" in lowered or "outstanding" in lowered:
+        result = get_unpaid_orders.invoke({})
+    elif "sales" in lowered or "summary" in lowered or "total" in lowered:
+        result = get_sales_summary.invoke({})
+    elif "all orders" in lowered or "show orders" in lowered or "dashboard" in lowered:
+        result = get_all_orders.invoke({})
+    else:
+        result = (
+            "I can save orders, mark them paid, show pending balances, or give a sales summary. "
+            "Try: 'show pending orders' or 'how much does Ahmad owe?'"
+        )
+
+    return {
+        "messages": [AIMessage(content=result, name=agent_label)],
+        "active_agent": agent_label,
+        "agent_trace": trace + [f"{agent_label} fallback tools"],
+        "needs_confirmation": False,
+    }
+
+
+def accounting_agent(state: AgentState) -> dict:
+    return _run_tool_agent(
+        state,
+        ACCOUNTING_TOOLS,
+        "You are the AccountingAgent for a kiryana shop order book. "
+        "Use tools to save orders, mark paid/pending, and list orders. "
+        "Amounts are in Pakistani rupees. Be concise.",
+        AgentType.ACCOUNTING.value,
+    )
+
+
+def inquiry_agent(state: AgentState) -> dict:
+    return _run_tool_agent(
+        state,
+        INQUIRY_TOOLS,
+        "You are the InquiryAgent. Answer who owes what, today's sales, and unpaid totals. "
+        "Always use tools for numbers. Never invent balances.",
+        AgentType.INQUIRY.value,
+    )
+
+
+def router(state: AgentState) -> Literal["ParsingAgent", "AccountingAgent", "InquiryAgent"]:
+    return state["next_agent"]
+
+
+workflow = StateGraph(AgentState)
+workflow.add_node("Supervisor", supervisor_agent)
+workflow.add_node("ParsingAgent", parsing_agent)
+workflow.add_node("AccountingAgent", accounting_agent)
+workflow.add_node("InquiryAgent", inquiry_agent)
+workflow.set_entry_point("Supervisor")
+workflow.add_conditional_edges(
+    "Supervisor",
+    router,
+    {
+        "ParsingAgent": "ParsingAgent",
+        "AccountingAgent": "AccountingAgent",
+        "InquiryAgent": "InquiryAgent",
+    },
+)
+workflow.add_edge("ParsingAgent", END)
+workflow.add_edge("AccountingAgent", END)
+workflow.add_edge("InquiryAgent", END)
+
+checkpointer = MemorySaver()
+app = workflow.compile(checkpointer=checkpointer)
