@@ -30,7 +30,30 @@ ACCOUNTING_TOOLS = [
     get_sales_summary,
 ]
 INQUIRY_TOOLS = [get_customer_balance, get_unpaid_orders, get_sales_summary, get_all_orders]
-TOOL_MAP = {tool.name: tool for tool in ACCOUNTING_TOOLS + INQUIRY_TOOLS}
+
+
+def _tool_name(tool: Any) -> str:
+    name = getattr(tool, "name", None)
+    if isinstance(name, str) and name:
+        return name
+    name = getattr(tool, "__name__", None)
+    return name if isinstance(name, str) and name else ""
+
+
+def _invoke_tool(tool: Any, args: Optional[dict] = None) -> Any:
+    invoke = getattr(tool, "invoke", None)
+    if callable(invoke):
+        return invoke(args or {})
+    if callable(tool):
+        return tool(**(args or {}))
+    raise TypeError(f"Tool {_tool_name(tool) or repr(tool)} is not callable")
+
+
+TOOL_MAP = {
+    name: tool
+    for tool in ACCOUNTING_TOOLS + INQUIRY_TOOLS
+    if (name := _tool_name(tool))
+}
 
 AFFIRM = {"yes", "y", "haan", "han", "ha", "save", "ok", "okay", "ji", "sahi", "confirm"}
 DENY = {"no", "n", "nahi", "nahin", "cancel", "discard", "mat"}
@@ -193,7 +216,8 @@ def parsing_agent(state: AgentState) -> dict:
     parsed["source"] = source
 
     if state.get("auto_save"):
-        save_result = add_order_to_db.invoke(
+        save_result = _invoke_tool(
+            add_order_to_db,
             {
                 "customer_name": customer,
                 "items": items,
@@ -243,7 +267,8 @@ def _run_tool_agent(state: AgentState, tools: list, system_prompt: str, agent_la
         }
 
     if pending and user_text.lower().strip() in AFFIRM:
-        result = add_order_to_db.invoke(
+        result = _invoke_tool(
+            add_order_to_db,
             {
                 "customer_name": pending.get("customer_name", "Unknown"),
                 "items": pending.get("items") or [],
@@ -273,7 +298,7 @@ def _run_tool_agent(state: AgentState, tools: list, system_prompt: str, agent_la
                     if not tool:
                         output = f"Unknown tool {call['name']}"
                     else:
-                        output = tool.invoke(call["args"])
+                        output = _invoke_tool(tool, call["args"])
                     tool_messages.append(
                         ToolMessage(content=str(output), tool_call_id=call["id"])
                     )
@@ -305,24 +330,24 @@ def _accounting_fallback(state: AgentState, user_text: str, trace: list, agent_l
 
     if "mark paid" in lowered or ("paid" in lowered and "order" in lowered and id_match):
         if id_match:
-            result = mark_order_paid.invoke({"order_id": int(id_match.group(1))})
+            result = _invoke_tool(mark_order_paid, {"order_id": int(id_match.group(1))})
         else:
             result = "Please specify an order ID, for example: mark order #5 paid."
     elif "pending" in lowered and "mark" in lowered and id_match:
-        result = mark_order_pending.invoke({"order_id": int(id_match.group(1))})
+        result = _invoke_tool(mark_order_pending, {"order_id": int(id_match.group(1))})
     elif any(word in lowered for word in ["owe", "owes", "kitna"]):
         name_match = re.search(r"(?:does|did|has)\s+([A-Za-z]+)\s+owe", user_text, re.I)
         customer = name_match.group(1) if name_match else None
         if not customer:
             tokens = user_text.split()
             customer = next((t for t in tokens if t[:1].isupper() and t.lower() not in {"how", "does"}), None)
-        result = get_unpaid_orders.invoke({"customer_name": customer})
+        result = _invoke_tool(get_unpaid_orders, {"customer_name": customer})
     elif "pending" in lowered or "unpaid" in lowered or "outstanding" in lowered:
-        result = get_unpaid_orders.invoke({})
+        result = _invoke_tool(get_unpaid_orders, {})
     elif "sales" in lowered or "summary" in lowered or "total" in lowered:
-        result = get_sales_summary.invoke({})
+        result = _invoke_tool(get_sales_summary, {})
     elif "all orders" in lowered or "show orders" in lowered or "dashboard" in lowered:
-        result = get_all_orders.invoke({})
+        result = _invoke_tool(get_all_orders, {})
     else:
         result = (
             "I can save orders, mark them paid, show pending balances, or give a sales summary. "

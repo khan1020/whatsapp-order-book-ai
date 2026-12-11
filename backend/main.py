@@ -227,13 +227,15 @@ async def get_stats():
 @api.post("/api/orders", response_model=dict)
 async def create_order(payload: OrderCreate):
     try:
-        message = save_order(
-            payload.customer_name,
-            [item.model_dump() for item in payload.items],
-            payload.payment_status.value,
-            payload.raw_text or "",
-            direction=payload.direction.value,
-            source=payload.source,
+        message = save_order.invoke(
+            {
+                "customer_name": payload.customer_name,
+                "items": [item.model_dump() for item in payload.items],
+                "payment_status": payload.payment_status.value,
+                "raw_text": payload.raw_text or "",
+                "direction": payload.direction.value,
+                "source": payload.source,
+            }
         )
         if message.startswith("Error"):
             raise HTTPException(status_code=400, detail=message)
