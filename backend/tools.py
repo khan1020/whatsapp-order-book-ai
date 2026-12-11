@@ -368,6 +368,7 @@ def parse_roman_urdu_order(text: str) -> str:
     return json.dumps(parse_message_structured(text))
 
 
+@tool
 def save_order(
     customer_name: str,
     items: List[Dict[str, Any]],
@@ -377,6 +378,7 @@ def save_order(
     source: str = "chat",
     phone: Optional[str] = None,
 ) -> str:
+    """Save an order/udhari entry for a customer to the database."""
     db = SessionLocal()
     try:
         clean_name = customer_name.strip() or "Unknown"
