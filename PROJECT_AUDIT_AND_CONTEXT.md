@@ -22,7 +22,7 @@
    - Added `UNIT_WORDS` exclusion in `backend/tools.py` so unit tokens (`kg`, `liter`, `pcs`) are never misclassified as customer names.
    - Replaced deprecated `datetime.datetime.utcnow` with timezone-aware UTC (`_utc_now()`) in `backend/database.py`.
 2. **Real-Time WhatsApp Integration (Free Stack):**
-   - Built `whatsapp-bridge/` (`index.js` + `package.json`) using `@whiskeysockets/baileys` + `qrcode-terminal` (Node.js v22, `npm install` completed with 0 vulnerabilities).
+   - Built `whatsapp-bridge/` (`index.js` + `package.json`) using `@whiskeysockets/baileys` + `qrcode-terminal`. For deployment, it runs as a Railway service with persistent auth storage and a token-protected QR status endpoint.
    - Added `POST /api/webhook/whatsapp`, `GET /api/webhook/whatsapp` (Meta verification), and `GET /api/webhook/events` in `backend/main.py`.
    - Extended `backend/database.py`, `backend/schemas.py`, `backend/tools.py`, and `backend/agents.py` to support **two-way ledger tracking**:
      - `RECEIVABLE` (*Lena hai* — customer orders, outgoing easy-load/udhari).
@@ -101,10 +101,7 @@ SQLite (backend/sql_app.db) ◀── Polled every 5s by Streamlit Dashboard (@s
   copy .env.example backend\.env
   # Add GEMINI_API_KEY or GROQ_API_KEY in backend\.env
   ```
-- [ ] Start all 3 services and scan the Baileys QR code:
-  1. `cd backend && python main.py`
-  2. `cd whatsapp-bridge && npm start` (scan QR in WhatsApp → Linked Devices)
-  3. `cd frontend && streamlit run app.py`
+- [ ] Configure the Railway bridge service, persistent volume, shared bridge token, and approved Google OIDC account.
+- [ ] Scan the Baileys QR in the deployed Settings page.
 - [ ] Test real incoming & outgoing WhatsApp messages end-to-end and verify they appear in the Dashboard within 5 seconds.
-- [ ] Sync `docs/4-LLD.md`, `docs/5-UI_UX_Brief.md`, and `frontend/app_pages/settings.py` with `direction`, `webhook_events`, and `whatsapp-bridge/`.
 - [ ] Prepare Capstone PDF submission (GitHub link, architecture diagram, UI screenshots showing multi-agent routing, 2–3 min video walkthrough).

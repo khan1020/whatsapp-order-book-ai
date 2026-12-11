@@ -5,75 +5,40 @@ const {
   useMultiFileAuthState,
 } = require("@whiskeysockets/baileys");
 const { createServer } = require("node:http");
+const { timingSafeEqual } = require("node:crypto");
 const pino = require("pino");
-const qrcode = require("qrcode-terminal");
 const QRCode = require("qrcode");
 
 const API_BASE_URL = process.env.API_BASE_URL || "http://localhost:8000";
 const WEBHOOK_URL = `${API_BASE_URL}/api/webhook/whatsapp`;
 const ALLOW_GROUPS = process.env.ALLOW_GROUPS === "true";
-const BRIDGE_UI_PORT = Number.parseInt(process.env.BRIDGE_UI_PORT || "3001", 10);
+const BRIDGE_PORT = Number.parseInt(process.env.PORT || process.env.BRIDGE_UI_PORT || "3001", 10);
+const BRIDGE_API_TOKEN = process.env.BRIDGE_API_TOKEN || "";
+const AUTH_DIR = process.env.AUTH_DIR || "./auth_info";
 let bridgeStatus = "Starting";
 let qrDataUrl = null;
 let lastError = null;
 let qrGeneration = 0;
 
-// Cache contact names by JID so outgoing (fromMe) messages resolve the recipient's name
 const contactNames = new Map();
 
-const pairingPage = `<!doctype html>
-<html lang="en">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="referrer" content="no-referrer">
-  <title>WhatsApp Order Book - Link device</title>
-  <style>
-    body { font: 16px system-ui, sans-serif; background: #f3f6f4; color: #17231d; margin: 0; padding: 2rem; }
-    main { max-width: 34rem; margin: 2rem auto; padding: 2rem; background: white; border-radius: 1rem; text-align: center; box-shadow: 0 8px 28px #173a2917; }
-    h1 { font-size: 1.6rem; } #status { font-weight: 700; color: #176b48; }
-    #qr { width: min(100%, 20rem); height: auto; margin: 1rem auto; }
-    #qr[hidden] { display: none; } #error { color: #a12c2c; }
-  </style>
-</head>
-<body>
-  <main>
-    <h1>Link WhatsApp device</h1>
-    <p id="status" role="status">Connecting to bridge…</p>
-    <img id="qr" alt="WhatsApp device linking QR code" hidden>
-    <p id="instructions">Start the bridge and this page will show the QR code when ready.</p>
-    <p id="error" role="alert"></p>
-  </main>
-  <script>
-    async function refreshStatus() {
-      try {
-        const response = await fetch('/api/status', { cache: 'no-store' });
-        if (!response.ok) throw new Error('Bridge status request failed.');
-        const data = await response.json();
-        document.getElementById('status').textContent = data.status;
-        const qr = document.getElementById('qr');
-        qr.hidden = !data.qr;
-        if (data.qr) qr.src = data.qr;
-        document.getElementById('instructions').textContent = data.qr
-          ? 'On your phone, open WhatsApp → Linked devices → Link a device, then scan this code.'
-          : data.status === 'Connected'
-            ? 'WhatsApp is linked. Keep the bridge process running to receive messages.'
-            : 'Waiting for the bridge to provide a pairing code…';
-        document.getElementById('error').textContent = data.error || '';
-      } catch (error) {
-        document.getElementById('status').textContent = 'Bridge unavailable';
-        document.getElementById('error').textContent = error.message;
-      }
-    }
-    refreshStatus();
-    setInterval(refreshStatus, 2000);
-  </script>
-</body>
-</html>`;
+function hasValidToken(header) {
+  const prefix = "Bearer ";
+  if (!BRIDGE_API_TOKEN || typeof header !== "string" || !header.startsWith(prefix)) {
+    return false;
+  }
+  const provided = Buffer.from(header.slice(prefix.length));
+  const expected = Buffer.from(BRIDGE_API_TOKEN);
+  return provided.length === expected.length && timingSafeEqual(provided, expected);
+}
 
-function startPairingUi(port = BRIDGE_UI_PORT) {
+function startStatusServer(port = BRIDGE_PORT) {
+  if (!BRIDGE_API_TOKEN) {
+    throw new Error("BRIDGE_API_TOKEN must be set before starting the bridge.");
+  }
+
   const server = createServer((req, res) => {
-    const path = new URL(req.url || "/", "http://127.0.0.1").pathname;
+    const path = new URL(req.url || "/", "http://localhost").pathname;
     const headers = {
       "Cache-Control": "no-store",
       "X-Content-Type-Options": "nosniff",
@@ -81,34 +46,38 @@ function startPairingUi(port = BRIDGE_UI_PORT) {
     };
 
     if (req.method !== "GET") {
-      res.writeHead(405, { ...headers, "Content-Type": "text/plain; charset=utf-8" });
-      res.end("Method not allowed");
+      res.writeHead(405, { ...headers, "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ error: "Method not allowed" }));
       return;
     }
+
+    if (path === "/health") {
+      res.writeHead(200, { ...headers, "Content-Type": "application/json; charset=utf-8" });
+      res.end(JSON.stringify({ status: bridgeStatus === "Connected" ? "ok" : "starting" }));
+      return;
+    }
+
     if (path === "/api/status") {
+      if (!hasValidToken(req.headers.authorization)) {
+        res.writeHead(401, { ...headers, "Content-Type": "application/json; charset=utf-8" });
+        res.end(JSON.stringify({ error: "Unauthorized" }));
+        return;
+      }
       res.writeHead(200, { ...headers, "Content-Type": "application/json; charset=utf-8" });
       res.end(JSON.stringify({ status: bridgeStatus, qr: qrDataUrl, error: lastError }));
       return;
     }
-    if (path === "/") {
-      res.writeHead(200, {
-        ...headers,
-        "Content-Security-Policy": "default-src 'self' data:; img-src 'self' data:; script-src 'unsafe-inline'; style-src 'unsafe-inline'",
-        "Content-Type": "text/html; charset=utf-8",
-      });
-      res.end(pairingPage);
-      return;
-    }
-    res.writeHead(404, { ...headers, "Content-Type": "text/plain; charset=utf-8" });
-    res.end("Not found");
+
+    res.writeHead(404, { ...headers, "Content-Type": "application/json; charset=utf-8" });
+    res.end(JSON.stringify({ error: "Not found" }));
   });
 
   return new Promise((resolve, reject) => {
     server.once("error", reject);
-    server.listen(port, "127.0.0.1", () => {
+    server.listen(port, "0.0.0.0", () => {
       server.removeListener("error", reject);
       const address = server.address();
-      console.log(`Local WhatsApp pairing UI: http://127.0.0.1:${address.port}`);
+      console.log(`Bridge status API listening on port ${address.port}`);
       resolve(server);
     });
   });
@@ -146,7 +115,7 @@ async function forwardToWebhook(payload) {
 }
 
 async function startBridge() {
-  const { state, saveCreds } = await useMultiFileAuthState("./auth_info");
+  const { state, saveCreds } = await useMultiFileAuthState(AUTH_DIR);
   const { version } = await fetchLatestBaileysVersion();
 
   const sock = makeWASocket({
@@ -187,8 +156,6 @@ async function startBridge() {
             console.error("QR generation failed:", err);
           }
         });
-      console.log("\nScan this QR code with WhatsApp -> Linked Devices:\n");
-      qrcode.generate(qr, { small: true });
     }
     if (connection === "close") {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
@@ -246,7 +213,7 @@ async function startBridge() {
 }
 
 if (require.main === module) {
-  startPairingUi()
+  startStatusServer()
     .then(startBridge)
     .catch((err) => {
       console.error("Failed to start WhatsApp bridge:", err);
@@ -254,4 +221,4 @@ if (require.main === module) {
     });
 }
 
-module.exports = { startPairingUi };
+module.exports = { startStatusServer };

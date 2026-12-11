@@ -23,9 +23,8 @@ The interface uses a clean, mobile-friendly layout inspired by WhatsApp. Green i
 ### Settings
 - Check the backend connection.
 - Show the active chat thread.
-- Explain local WhatsApp bridge setup.
-- Open the local QR pairing page at `http://127.0.0.1:3001`.
-- Embed the local QR pairing page in Settings and keep the fallback link for direct access.
+- Sign in with an approved Google account before showing the WhatsApp pairing QR.
+- Show the Railway bridge status and refresh the QR in-page.
 - Summarize the frontend, backend, agents, database, and bridge.
 
 ## Interaction States
