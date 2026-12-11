@@ -29,6 +29,15 @@ DATABASE_URL = os.getenv("DATABASE_URL", DEFAULT_SQLITE)
 if DATABASE_URL.startswith("postgres://"):
     DATABASE_URL = DATABASE_URL.replace("postgres://", "postgresql://", 1)
 
+# Clean up query params that cause issues with psycopg2 (like channel_binding or mismatching endpoint options)
+if "?" in DATABASE_URL:
+    base_url, query = DATABASE_URL.split("?", 1)
+    params = [p for p in query.split("&") if not p.startswith("channel_binding") and not p.startswith("options=")]
+    if params:
+        DATABASE_URL = f"{base_url}?{'&'.join(params)}"
+    else:
+        DATABASE_URL = base_url
+
 connect_args = {"check_same_thread": False} if DATABASE_URL.startswith("sqlite") else {}
 engine = create_engine(DATABASE_URL, connect_args=connect_args, pool_pre_ping=True)
 SessionLocal = sessionmaker(autocommit=False, autoflush=False, bind=engine)
