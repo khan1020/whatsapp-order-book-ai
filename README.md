@@ -49,6 +49,7 @@ A full-stack AI application that transforms messy WhatsApp chat exports (Roman U
 │   └── requirements.txt
 ├── whatsapp-bridge/
 │   ├── index.js           # Railway Baileys bridge and protected QR status API
+│   ├── contact-names.test.js # Contact-name and phone alias resolution tests
 │   └── package.json
 ├── .env.example           # Environment variables template
 └── README.md

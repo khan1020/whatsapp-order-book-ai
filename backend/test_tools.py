@@ -14,7 +14,14 @@ from agents import (
     _run_tool_agent,
     supervisor_agent,
 )
-from tools import get_ledger_summary, get_order_history, is_money_message
+from tools import (
+    get_ledger_summary,
+    get_order_history,
+    is_money_message,
+    mark_customer_order_status,
+    parse_message_structured,
+    save_order,
+)
 
 
 class MoneyMessageTests(unittest.TestCase):
@@ -129,6 +136,28 @@ class LedgerSummaryTests(unittest.TestCase):
         self.assertIn("- Alice:", result["messages"][0].content)
         self.assertNotIn("- Bob:", result["messages"][0].content)
 
+    def test_pending_contact_balance_query_filters_by_contact(self):
+        result = _accounting_fallback(
+            {"messages": []},
+            "Show pending balance of Alice",
+            [],
+            "InquiryAgent",
+        )
+
+        self.assertIn("Pending receivable (others owe you): Rs. 100", result["messages"][0].content)
+        self.assertIn("Pending payable (you owe others): Rs. 40", result["messages"][0].content)
+        self.assertNotIn("- Bob:", result["messages"][0].content)
+
+    def test_highest_balance_query_includes_top_contact(self):
+        result = _accounting_fallback(
+            {"messages": []},
+            "Show highest balance",
+            [],
+            "InquiryAgent",
+        )
+
+        self.assertIn("Highest receivable contact: Alice (Rs. 100)", result["messages"][0].content)
+
     def test_inquiry_fallback_understands_how_much_i_owe_to_contact(self):
         result = _accounting_fallback(
             {"messages": []},
@@ -200,6 +229,63 @@ class LedgerSummaryTests(unittest.TestCase):
         )
 
         self.assertIn("Matching entries: 0; pending 0 (Rs. 0); paid 0 (Rs. 0)", result)
+
+    def test_mark_contact_paid_changes_only_a_single_matching_entry(self):
+        result = mark_customer_order_status.invoke(
+            {"customer_name": "Bob", "payment_status": "PAID"}
+        )
+
+        self.assertIn("marked as PAID", result)
+        with self.session_factory() as db:
+            bob_order = db.query(Order).join(Customer).filter(Customer.name == "Bob").one()
+            self.assertEqual(bob_order.payment_status, PaymentStatus.PAID)
+
+    def test_mark_contact_paid_requests_id_when_multiple_entries_match(self):
+        result = mark_customer_order_status.invoke(
+            {"customer_name": "Alice", "payment_status": "PAID"}
+        )
+
+        self.assertIn("Please specify an order ID", result)
+        with self.session_factory() as db:
+            alice_orders = db.query(Order).join(Customer).filter(Customer.name == "Alice").all()
+            self.assertEqual(
+                sum(order.payment_status == PaymentStatus.PAID for order in alice_orders),
+                1,
+            )
+
+    def test_parse_payment_request_direction_from_message_sender(self):
+        with patch("tools._parse_with_llm", return_value=None):
+            incoming = parse_message_structured(
+                "bhai 500 kab dogy",
+                sender_name="Alice",
+                from_me=False,
+            )
+            outgoing = parse_message_structured(
+                "bhai 500 kab dogy",
+                sender_name="Alice",
+                from_me=True,
+            )
+
+        self.assertEqual(incoming["direction"], "PAYABLE")
+        self.assertEqual(outgoing["direction"], "RECEIVABLE")
+        self.assertEqual(incoming["customer_name"], "Alice")
+
+    def test_save_order_renames_numeric_customer_for_same_phone(self):
+        with self.session_factory() as db:
+            db.add(Customer(name="447700900126", phone="447700900126"))
+            db.commit()
+
+        save_order.invoke(
+            {
+                "customer_name": "Muneeb",
+                "items": [{"item_name": "Loan", "quantity": "1 pc", "price": 500}],
+                "phone": "447700900126",
+            }
+        )
+
+        with self.session_factory() as db:
+            customer = db.query(Customer).filter(Customer.phone == "447700900126").one()
+            self.assertEqual(customer.name, "Muneeb")
 
     def test_inquiry_fallback_returns_a_named_contact_history(self):
         result = _accounting_fallback(
@@ -415,6 +501,9 @@ class InquiryRoutingTests(unittest.TestCase):
         for question in examples:
             with self.subTest(question=question):
                 self.assertEqual(_keyword_route(question, None), "InquiryAgent")
+
+    def test_routes_contact_payment_status_request_to_accounting(self):
+        self.assertEqual(_keyword_route("Make Muneeb paid", None), "AccountingAgent")
 
     def test_explicit_contact_data_request_is_not_overridden_by_router_llm(self):
         state = {

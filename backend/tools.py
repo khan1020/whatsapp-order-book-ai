@@ -146,8 +146,13 @@ TRANSACTION_HINTS = {
 }
 
 ROMAN_URDU_AMOUNT_ACTION = re.compile(
-    r"\b(?:\d+(?:,\d{3})*(?:\.\d+)?\s*(?:de|do|dedo|den|dena|bhej|bhejo|bheja|diya|diye)"
-    r"|(?:de|do|dedo|den|dena|bhej|bhejo|bheja|diya|diye)\s*\d+(?:,\d{3})*(?:\.\d+)?)\b"
+    r"\b(?:\d+(?:,\d{3})*(?:\.\d+)?\s*(?:de|do|dedo|den|dena|bhej|bhejo|bheja|diya|diye"
+    r"|kab\s+(?:do|doge|dogy|dogay|dogi|denga|dengi|dega|degi))"
+    r"|(?:de|do|dedo|den|dena|bhej|bhejo|bheja|diya|diye|"
+    r"kab\s+(?:do|doge|dogy|dogay|dogi|denga|dengi|dega|degi))\s*\d+(?:,\d{3})*(?:\.\d+)?)\b"
+)
+PAYMENT_REQUEST = re.compile(
+    r"\b(?:kab\s+(?:do|doge|dogy|dogay|dogi|denga|dengi|dega|degi)|de\s+do|dedo)\b"
 )
 
 
@@ -179,7 +184,17 @@ def _strip_whatsapp_prefix(text: str) -> tuple[str, Optional[str]]:
     return text.strip(), None
 
 
+def _payment_request_direction(lowered: str, from_me: Optional[bool]) -> Optional[str]:
+    if from_me is None or not PAYMENT_REQUEST.search(lowered):
+        return None
+    return "RECEIVABLE" if from_me else "PAYABLE"
+
+
 def _infer_direction(lowered: str, from_me: Optional[bool]) -> str:
+    request_direction = _payment_request_direction(lowered, from_me)
+    if request_direction:
+        return request_direction
+
     # Explicit "I owe" / payable hints
     if any(p in lowered for p in ("dene hain", "dena hai", "mujhe dene", "i owe")):
         return "PAYABLE"
@@ -341,9 +356,20 @@ def parse_message_structured(
     sender_name: Optional[str] = None,
     from_me: Optional[bool] = None,
 ) -> dict:
-    return _parse_with_llm(text, sender_name=sender_name, from_me=from_me) or _parse_with_regex(
-        text, sender_name=sender_name, from_me=from_me
-    )
+    parsed = _parse_with_llm(text, sender_name=sender_name, from_me=from_me)
+    if parsed is None:
+        return _parse_with_regex(text, sender_name=sender_name, from_me=from_me)
+
+    request_direction = _payment_request_direction(text.lower(), from_me)
+    if request_direction:
+        parsed["direction"] = request_direction
+    if sender_name and not _is_phone_like_name(sender_name):
+        parsed["customer_name"] = sender_name.strip()
+    return parsed
+
+
+def _is_phone_like_name(name: str) -> bool:
+    return bool(re.fullmatch(r"[\d+\s().-]+", name.strip()))
 
 
 @tool
@@ -381,7 +407,24 @@ def save_order(
     db = SessionLocal()
     try:
         clean_name = customer_name.strip() or "Unknown"
-        customer = db.query(Customer).filter(Customer.name.ilike(clean_name)).first()
+        customer = None
+        if phone:
+            customer = (
+                db.query(Customer)
+                .filter(Customer.phone == phone)
+                .order_by(Customer.id.asc())
+                .first()
+            )
+        if customer and clean_name and not _is_phone_like_name(clean_name):
+            name_conflict = (
+                db.query(Customer)
+                .filter(Customer.name.ilike(clean_name), Customer.id != customer.id)
+                .first()
+            )
+            if not name_conflict:
+                customer.name = clean_name
+        if not customer:
+            customer = db.query(Customer).filter(Customer.name.ilike(clean_name)).first()
         if not customer:
             display_name = clean_name if any(c.isupper() for c in clean_name) else clean_name.title()
             customer = Customer(name=display_name, phone=phone)
@@ -472,6 +515,7 @@ def get_unpaid_orders(customer_name: Optional[str] = None) -> str:
 def get_ledger_summary(
     customer_name: Optional[str] = None,
     direction: Optional[str] = None,
+    include_top_contacts: bool = False,
 ) -> str:
     """Report exact pending balances and counts, overall or for a customer.
 
@@ -540,18 +584,23 @@ def get_ledger_summary(
             f"Pending payable (you owe others): Rs. {payable_total:,.0f} "
             f"across {payable_count} entries and {payable_contacts} contacts.",
         ]
-        if normalized_direction and not customer_name:
-            direction_key = normalized_direction.lower()
-            top_name, top_balance = max(
-                balances.items(),
-                key=lambda item: float(item[1][direction_key]),
+        if include_top_contacts:
+            direction_keys = (
+                [normalized_direction.lower()]
+                if normalized_direction
+                else ["receivable", "payable"]
             )
-            top_amount = float(top_balance[direction_key])
-            if top_amount:
-                lines.append(
-                    f"Highest {direction_key} contact: {top_name} "
-                    f"(Rs. {top_amount:,.0f})."
+            for direction_key in direction_keys:
+                top_name, top_balance = max(
+                    balances.items(),
+                    key=lambda item: float(item[1][direction_key]),
                 )
+                top_amount = float(top_balance[direction_key])
+                if top_amount:
+                    lines.append(
+                        f"Highest {direction_key} contact: {top_name} "
+                        f"(Rs. {top_amount:,.0f})."
+                    )
         for name, balance in sorted(
             balances.items(),
             key=lambda item: (
@@ -675,6 +724,75 @@ def get_order_history(
 def get_customer_balance(customer_name: str) -> str:
     """Return a named customer's pending payable and receivable totals and entry counts."""
     return get_ledger_summary.invoke({"customer_name": customer_name})
+
+
+@tool
+def mark_customer_order_status(customer_name: str, payment_status: str = "PAID") -> str:
+    """Update one uniquely matched customer's pending/paid entry by contact name.
+
+    If multiple entries or contacts match, ask for a specific order ID instead of
+    changing multiple records.
+    """
+    normalized_status = payment_status.upper().strip()
+    if normalized_status not in {"PAID", "PENDING"}:
+        return "Invalid payment_status. Use PAID or PENDING."
+
+    current_status = (
+        PaymentStatus.PENDING if normalized_status == "PAID" else PaymentStatus.PAID
+    )
+    db = SessionLocal()
+    try:
+        contact_matches = (
+            db.query(Customer)
+            .filter(Customer.name.ilike(customer_name.strip()))
+            .all()
+        )
+        if not contact_matches:
+            contact_matches = (
+                db.query(Customer)
+                .filter(Customer.name.ilike(f"%{customer_name.strip()}%"))
+                .all()
+            )
+        if not contact_matches:
+            return f"No contact found matching {customer_name.strip()}."
+        if len(contact_matches) > 1:
+            matches = ", ".join(sorted(customer.name for customer in contact_matches))
+            return f"More than one contact matches {customer_name.strip()}: {matches}. Please specify one."
+
+        customer = contact_matches[0]
+        orders = (
+            db.query(Order)
+            .filter(
+                Order.customer_id == customer.id,
+                Order.payment_status == current_status,
+            )
+            .order_by(Order.created_at.desc(), Order.id.desc())
+            .all()
+        )
+        if not orders:
+            return f"No {current_status.value} entries found for {customer.name}."
+        if len(orders) > 1:
+            options = "\n".join(
+                f"- #{order.id}: {order.item_name} — Rs. {order.price:,.0f}"
+                for order in orders
+            )
+            return (
+                f"Multiple {current_status.value.lower()} entries match {customer.name}. "
+                f"Please specify an order ID:\n{options}"
+            )
+
+        order = orders[0]
+        order.payment_status = PaymentStatus(normalized_status)
+        db.commit()
+        return (
+            f"Order #{order.id} ({order.item_name} for {customer.name}) "
+            f"marked as {normalized_status}."
+        )
+    except Exception as exc:
+        db.rollback()
+        return f"Error updating order status: {exc}"
+    finally:
+        db.close()
 
 
 @tool

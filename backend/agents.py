@@ -16,6 +16,7 @@ from tools import (
     get_sales_summary,
     get_ledger_summary,
     get_order_history,
+    mark_customer_order_status,
     get_unpaid_orders,
     mark_order_paid,
     mark_order_pending,
@@ -27,6 +28,7 @@ ACCOUNTING_TOOLS = [
     get_unpaid_orders,
     mark_order_paid,
     mark_order_pending,
+    mark_customer_order_status,
     get_all_orders,
     get_sales_summary,
 ]
@@ -118,7 +120,10 @@ def _extract_inquiry_customer_name(text: str) -> Optional[str]:
         rf"(?:owe|owes|has\s+to\s+(?:give|pay)|have\s+to\s+(?:give|pay))\b",
         rf"\b(?:i|we)\s+owe\s+(?:to\s+)?{name}\b",
         rf"\b{name}\s+(?:owes|has\s+to\s+(?:give|pay))\s+me\b",
-        rf"\b(?:balance|payable|receivable)\s+(?:for|with|of)\s+{name}\b",
+        rf"\b(?:balance|payable|receivable)\s+(?:for|with|of)\s+"
+        rf"(?:(?:pending|unpaid|outstanding)\s+)?{name}\b",
+        rf"\b(?:pending|unpaid|outstanding)\s+(?:balance|amount)\s+"
+        rf"(?:for|with|of)\s+{name}\b",
     )
     non_contacts = {
         "i",
@@ -140,7 +145,11 @@ def _extract_inquiry_customer_name(text: str) -> Optional[str]:
 def _infer_inquiry_direction(text: str) -> Optional[str]:
     lowered = text.lower()
     asks_receivable = bool(
-        re.search(r"\b(?:owes?|owed)\s+me\b|\b(?:give|pay)\s+me\b", lowered)
+        re.search(
+            r"\b(?:owes?|owed)\s+me\b|\b(?:who|whom)\s+do\s+owe\s+me\b|"
+            r"\b(?:give|pay)\s+me\b",
+            lowered,
+        )
         or any(phrase in lowered for phrase in ("receivable", "lena hai", "mujhe lena"))
     )
     asks_payable = bool(
@@ -174,10 +183,48 @@ def _is_top_contact_query(text: str) -> bool:
     return asks_rank and asks_ledger
 
 
+def _extract_status_update_request(text: str) -> Optional[tuple[str, str]]:
+    match = re.search(
+        r"\b(?:mark|make|set)\s+(?:all\s+)?(.+?)\s+(?:as\s+)?(paid|pending)\b",
+        text,
+        re.I,
+    )
+    if not match:
+        return None
+    customer_name = match.group(1).strip()
+    customer_name = re.sub(
+        r"\s+(?:pending|unpaid)?\s*(?:orders?|entries|balances?|transactions?)$",
+        "",
+        customer_name,
+        flags=re.I,
+    )
+    customer_name = re.sub(r"['’]s$", "", customer_name, flags=re.I).strip()
+    return (customer_name, match.group(2).upper()) if customer_name else None
+
+
+def _execute_status_update_request(text: str) -> Optional[str]:
+    request = _extract_status_update_request(text)
+    if not request:
+        return None
+    customer_name, payment_status = request
+    order_id = re.search(r"\border\s*#?\s*(\d+)\b|#\s*(\d+)\b", text, re.I)
+    if order_id:
+        matched_id = next(group for group in order_id.groups() if group)
+        tool = mark_order_paid if payment_status == "PAID" else mark_order_pending
+        return _invoke_tool(tool, {"order_id": int(matched_id)})
+    return _invoke_tool(
+        mark_customer_order_status,
+        {"customer_name": customer_name, "payment_status": payment_status},
+    )
+
+
 def _normalize_inquiry_tool_call(user_text: str, tool: Any, args: dict) -> tuple[Any, dict]:
     direction = _infer_inquiry_direction(user_text)
     if _is_top_contact_query(user_text):
-        return get_ledger_summary, {"direction": direction or "RECEIVABLE"}
+        return get_ledger_summary, {
+            "direction": direction,
+            "include_top_contacts": True,
+        }
 
     contact_data_name = _extract_contact_data_name(user_text)
     if contact_data_name:
@@ -206,6 +253,8 @@ def _keyword_route(text: str, pending_order: Optional[dict]) -> str:
         or _is_top_contact_query(text)
     ):
         return "InquiryAgent"
+    if _extract_status_update_request(text):
+        return "AccountingAgent"
     inquiry_hints = (
         "how much",
         "how many",
@@ -281,7 +330,13 @@ def supervisor_agent(state: AgentState) -> dict:
         )
         or _is_top_contact_query(last_message)
     )
-    if has_llm_key() and not is_confirm_reply and not has_deterministic_inquiry:
+    has_deterministic_status_update = bool(_extract_status_update_request(last_message))
+    if (
+        has_llm_key()
+        and not is_confirm_reply
+        and not has_deterministic_inquiry
+        and not has_deterministic_status_update
+    ):
         try:
             llm = get_llm()
             routing_messages = [
@@ -301,7 +356,8 @@ def supervisor_agent(state: AgentState) -> dict:
                         "counts and status, including requests like 'give me Muneeb data' or "
                         "'show details for Muneeb'. Treat 'how much I owe X' as a payable inquiry and "
                         "'how much X owes me' or 'how much X has to give me' as receivable inquiries. "
-                        "For highest/most questions, rank contacts in the requested direction.\n"
+                        "For highest/most questions, rank contacts in the requested direction. Route "
+                        "'make X paid' to AccountingAgent; if multiple entries match, ask for an ID.\n"
                         "Do not route a new order/transaction to InquiryAgent just because it has an amount.\n"
                         "Reply with ONLY one of: ParsingAgent, AccountingAgent, InquiryAgent.",
                     ),
@@ -453,6 +509,15 @@ def _run_tool_agent(state: AgentState, tools: list, system_prompt: str, agent_la
             "needs_confirmation": False,
         }
 
+    status_result = _execute_status_update_request(user_text)
+    if status_result:
+        return {
+            "messages": [AIMessage(content=status_result, name=agent_label)],
+            "active_agent": AgentType.ACCOUNTING.value,
+            "agent_trace": trace + [f"{agent_label} updated contact payment status"],
+            "needs_confirmation": False,
+        }
+
     if has_llm_key():
         try:
             llm = get_llm().bind_tools(tools)
@@ -504,6 +569,15 @@ def _accounting_fallback(state: AgentState, user_text: str, trace: list, agent_l
     lowered = user_text.lower()
     id_match = re.search(r"order\s*#?\s*(\d+)", lowered)
     contact_data_name = _extract_contact_data_name(user_text)
+
+    status_result = _execute_status_update_request(user_text)
+    if status_result:
+        return {
+            "messages": [AIMessage(content=status_result, name=agent_label)],
+            "active_agent": AgentType.ACCOUNTING.value,
+            "agent_trace": trace + ["Fallback updated contact payment status"],
+            "needs_confirmation": False,
+        }
 
     if "mark paid" in lowered or ("paid" in lowered and "order" in lowered and id_match):
         if id_match:
@@ -586,14 +660,15 @@ def _accounting_fallback(state: AgentState, user_text: str, trace: list, agent_l
             "money owed",
             "who should i pay",
             "who do i pay",
+            "balance",
         ]
-    ):
+    ) or _is_top_contact_query(user_text):
         customer = _extract_inquiry_customer_name(user_text)
         direction = _infer_inquiry_direction(user_text)
         if _is_top_contact_query(user_text):
             result = _invoke_tool(
                 get_ledger_summary,
-                {"direction": direction or "RECEIVABLE"},
+                {"direction": direction, "include_top_contacts": True},
             )
         else:
             result = _invoke_tool(
@@ -601,7 +676,14 @@ def _accounting_fallback(state: AgentState, user_text: str, trace: list, agent_l
                 {"customer_name": customer, "direction": direction},
             )
     elif "pending" in lowered or "unpaid" in lowered or "outstanding" in lowered:
-        result = _invoke_tool(get_unpaid_orders, {})
+        customer = _extract_inquiry_customer_name(user_text)
+        if customer or "balance" in lowered:
+            result = _invoke_tool(
+                get_ledger_summary,
+                {"customer_name": customer, "direction": _infer_inquiry_direction(user_text)},
+            )
+        else:
+            result = _invoke_tool(get_unpaid_orders, {})
     elif "sales" in lowered or "summary" in lowered or "total" in lowered:
         result = _invoke_tool(get_sales_summary, {})
     elif "all orders" in lowered or "show orders" in lowered or "dashboard" in lowered:

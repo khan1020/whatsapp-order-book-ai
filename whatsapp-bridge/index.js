@@ -82,6 +82,37 @@ function cacheContacts(contacts = []) {
   }
 }
 
+function contactLookupKeys(messageKey = {}) {
+  const ids = [
+    messageKey.remoteJid,
+    messageKey.participant,
+    messageKey.senderPn,
+    messageKey.senderLid,
+    messageKey.participantPn,
+    messageKey.participantLid,
+  ].filter(Boolean);
+  return [...new Set(ids.flatMap((id) => [id, jidToPhone(id)]))];
+}
+
+function resolveContactName(messageKey = {}) {
+  for (const key of contactLookupKeys(messageKey)) {
+    const name = contactNames.get(key) || phoneToName.get(key);
+    if (name) return name;
+  }
+  return null;
+}
+
+function contactPhone(messageKey = {}) {
+  const ids = [
+    messageKey.senderPn,
+    messageKey.participantPn,
+    messageKey.remoteJid,
+    messageKey.participant,
+  ].filter(Boolean);
+  const phoneJid = ids.find((id) => id.endsWith("@s.whatsapp.net"));
+  return phoneJid ? jidToPhone(phoneJid) : jidToPhone(messageKey.remoteJid || "");
+}
+
 const pairingPage = `<!doctype html>
 <html lang="en">
 <head>
@@ -224,9 +255,9 @@ async function startBridge() {
 
   sock.ev.on("contacts.update", (updates) => {
     for (const c of updates) {
-      if (c.name) cacheContactName([c.id], c.name, 3);
-      else if (c.notify) cacheContactName([c.id], c.notify, 2);
-      else if (c.verifiedName) cacheContactName([c.id], c.verifiedName, 1);
+      if (c.name) cacheContactName([c.id, c.jid, c.lid], c.name, 3);
+      else if (c.notify) cacheContactName([c.id, c.jid, c.lid], c.notify, 2);
+      else if (c.verifiedName) cacheContactName([c.id, c.jid, c.lid], c.verifiedName, 1);
     }
   });
 
@@ -287,20 +318,16 @@ async function startBridge() {
       if (!text) continue;
 
       const fromMe = Boolean(msg.key.fromMe);
-      const phone = jidToPhone(jid);
+      const phone = contactPhone(msg.key);
 
       if (!fromMe && msg.pushName) {
-        cacheContactName([jid], msg.pushName);
+        cacheContactName([jid, msg.key.senderPn, msg.key.senderLid], msg.pushName);
       }
 
-      let resolvedName = null;
-      try {
-        const c = sock.contacts ? (sock.contacts[jid] || Object.values(sock.contacts).find((x) => jidToPhone(x.id || "") === phone)) : null;
-        if (c) resolvedName = c.name || c.notify || c.verifiedName || null;
-      } catch {}
+      const resolvedName = resolveContactName(msg.key);
       const senderName = fromMe
-        ? contactNames.get(jid) || contactNames.get(phone) || phoneToName.get(phone) || resolvedName || phone
-        : contactNames.get(jid) || contactNames.get(phone) || msg.pushName || resolvedName || phone;
+        ? resolvedName || phone
+        : resolvedName || msg.pushName || phone;
 
       await forwardToWebhook({
         sender_name: senderName,
@@ -322,4 +349,10 @@ if (require.main === module) {
     });
 }
 
-module.exports = { startPairingUi };
+module.exports = {
+  startPairingUi,
+  cacheContactName,
+  cacheContacts,
+  resolveContactName,
+  contactPhone,
+};
