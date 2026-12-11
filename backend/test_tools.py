@@ -7,7 +7,13 @@ from sqlalchemy.orm import sessionmaker
 from sqlalchemy.pool import StaticPool
 
 from database import Base, Customer, Order, OrderDirection, PaymentStatus
-from agents import INQUIRY_TOOLS, _accounting_fallback, _keyword_route, _run_tool_agent
+from agents import (
+    INQUIRY_TOOLS,
+    _accounting_fallback,
+    _keyword_route,
+    _run_tool_agent,
+    supervisor_agent,
+)
 from tools import get_ledger_summary, get_order_history, is_money_message
 
 
@@ -164,6 +170,17 @@ class LedgerSummaryTests(unittest.TestCase):
         self.assertIn("Alice | Groceries", result["messages"][0].content)
         self.assertNotIn("Bob |", result["messages"][0].content)
 
+    def test_inquiry_fallback_returns_contact_data_request_from_database(self):
+        result = _accounting_fallback(
+            {"messages": []},
+            "give Alice data and other",
+            [],
+            "InquiryAgent",
+        )
+
+        self.assertIn("Alice | Groceries", result["messages"][0].content)
+        self.assertNotIn("Bob |", result["messages"][0].content)
+
     def test_inquiry_fallback_answers_paid_order_count(self):
         result = _accounting_fallback(
             {"messages": []},
@@ -229,10 +246,24 @@ class InquiryRoutingTests(unittest.TestCase):
             "How many paid orders do I have?",
             "How many are paid?",
             "Show unpaid orders",
+            "give muneeb data and other",
+            "Muneeb's data please",
+            "show data for Muneeb",
         )
         for question in examples:
             with self.subTest(question=question):
                 self.assertEqual(_keyword_route(question, None), "InquiryAgent")
+
+    def test_explicit_contact_data_request_is_not_overridden_by_router_llm(self):
+        state = {
+            "messages": [HumanMessage(content="give muneeb data and other")],
+            "pending_order": None,
+        }
+        with patch("agents.has_llm_key", return_value=True), patch("agents.get_llm") as get_llm:
+            result = supervisor_agent(state)
+
+        self.assertEqual(result["next_agent"], "InquiryAgent")
+        get_llm.assert_not_called()
 
 
 if __name__ == "__main__":

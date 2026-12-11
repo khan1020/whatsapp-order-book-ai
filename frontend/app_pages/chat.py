@@ -46,7 +46,7 @@ def _run_agent(prompt: str, auto_save: bool = False) -> dict:
 
 def _render_extracted_order(data: dict) -> None:
     items = data.get("items") or []
-    if not items and not data.get("customer_name"):
+    if data.get("is_transaction") is False or not items:
         return
     total = sum(float(item.get("price") or 0) for item in items)
     status = str(data.get("payment_status", "PENDING")).upper()

@@ -88,10 +88,25 @@ def _last_human_text(messages: List[BaseMessage]) -> str:
     return ""
 
 
+def _extract_contact_data_name(text: str) -> Optional[str]:
+    name = r"([A-Za-z][A-Za-z-]*(?:\s+[A-Za-z][A-Za-z-]*){0,2})"
+    patterns = (
+        rf"^\s*(?:(?:give|show|fetch|get|find|share|tell)\s+(?:me\s+)?)?"
+        rf"{name}(?:['’]s)?\s+(?:data|details?|info(?:rmation)?|records?|history)\b",
+        rf"\b(?:data|details?|info(?:rmation)?|records?|history)\s+(?:for|about|of)\s+{name}\b",
+    )
+    return next(
+        (match.group(1).strip() for pattern in patterns if (match := re.search(pattern, text, re.I))),
+        None,
+    )
+
+
 def _keyword_route(text: str, pending_order: Optional[dict]) -> str:
     lowered = text.lower().strip()
     if pending_order and (lowered in AFFIRM or lowered in DENY):
         return "AccountingAgent"
+    if _extract_contact_data_name(text):
+        return "InquiryAgent"
     inquiry_hints = (
         "how much",
         "how many",
@@ -159,7 +174,8 @@ def supervisor_agent(state: AgentState) -> dict:
     is_confirm_reply = bool(pending and last_message.lower().strip() in (AFFIRM | DENY))
 
     agent_name = _keyword_route(last_message, pending)
-    if has_llm_key() and not is_confirm_reply:
+    has_contact_data_query = bool(_extract_contact_data_name(last_message))
+    if has_llm_key() and not is_confirm_reply and not has_contact_data_query:
         try:
             llm = get_llm()
             routing_messages = [
@@ -176,7 +192,8 @@ def supervisor_agent(state: AgentState) -> dict:
                         "AccountingAgent: save/confirm, mark paid, list or update orders.\n"
                         "InquiryAgent: questions in any wording about balances, amounts/counts owed, "
                         "payables, receivables, sales totals, transaction/order histories, or paid/pending "
-                        "counts and status. Treat 'how much I owe X' as a payable inquiry and "
+                        "counts and status, including requests like 'give me Muneeb data' or "
+                        "'show details for Muneeb'. Treat 'how much I owe X' as a payable inquiry and "
                         "'how much X owes me' as a receivable inquiry.\n"
                         "Do not route a new order/transaction to InquiryAgent just because it has an amount.\n"
                         "Reply with ONLY one of: ParsingAgent, AccountingAgent, InquiryAgent.",
@@ -372,6 +389,7 @@ def _run_tool_agent(state: AgentState, tools: list, system_prompt: str, agent_la
 def _accounting_fallback(state: AgentState, user_text: str, trace: list, agent_label: str) -> dict:
     lowered = user_text.lower()
     id_match = re.search(r"order\s*#?\s*(\d+)", lowered)
+    contact_data_name = _extract_contact_data_name(user_text)
 
     if "mark paid" in lowered or ("paid" in lowered and "order" in lowered and id_match):
         if id_match:
@@ -381,7 +399,8 @@ def _accounting_fallback(state: AgentState, user_text: str, trace: list, agent_l
     elif "pending" in lowered and "mark" in lowered and id_match:
         result = _invoke_tool(mark_order_pending, {"order_id": int(id_match.group(1))})
     elif (
-        any(
+        contact_data_name
+        or any(
             term in lowered
             for term in (
                 "history",
@@ -418,8 +437,12 @@ def _accounting_fallback(state: AgentState, user_text: str, trace: list, agent_l
             r"(?:['’]s)?\s+(?:(?:order|transaction)\s+)?"
             r"(?:history|transactions?|orders?|entries|records)\b",
         )
-        customer = next(
-            (match.group(1).strip() for pattern in name_patterns if (match := re.search(pattern, user_text, re.I))),
+        customer = contact_data_name or next(
+            (
+                match.group(1).strip()
+                for pattern in name_patterns
+                if (match := re.search(pattern, user_text, re.I))
+            ),
             None,
         )
         has_paid = bool(re.search(r"\bpaid\b", lowered))
@@ -528,7 +551,8 @@ def inquiry_agent(state: AgentState) -> dict:
         "report both the pending amount and entry count, and include contact count when asking how many "
         "people. Use get_ledger_summary or get_customer_balance for all balance/payable/receivable "
         "questions; use get_order_history for saved paid/pending counts and transaction histories, "
-        "filtering by the requested contact/status and telling the user when history is paginated. "
+        "including natural-language requests for a contact's data/details. Filter by the requested "
+        "contact/status and tell the user when history is paginated. "
         "Use other tools for sales questions. Always use tools for numbers; "
         "never invent or infer a balance. State clearly whose perspective each amount is from. "
         "If a name matches multiple contacts, explain the ambiguity instead of choosing one.",
