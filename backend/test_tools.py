@@ -117,6 +117,48 @@ class LedgerSummaryTests(unittest.TestCase):
         self.assertIn("- Alice:", result["messages"][0].content)
         self.assertNotIn("- Bob:", result["messages"][0].content)
 
+    def test_inquiry_fallback_understands_who_has_to_give_me(self):
+        result = _accounting_fallback(
+            {"messages": []},
+            "How much Alice has to give me",
+            [],
+            "InquiryAgent",
+        )
+
+        self.assertIn("Pending receivable (others owe you): Rs. 100", result["messages"][0].content)
+        self.assertIn("- Alice:", result["messages"][0].content)
+        self.assertNotIn("- Bob:", result["messages"][0].content)
+
+    def test_inquiry_fallback_understands_how_much_i_owe_to_contact(self):
+        result = _accounting_fallback(
+            {"messages": []},
+            "How much I owe to Alice",
+            [],
+            "InquiryAgent",
+        )
+
+        self.assertIn("Pending payable (you owe others): Rs. 40", result["messages"][0].content)
+        self.assertIn("- Alice:", result["messages"][0].content)
+        self.assertNotIn("- Bob:", result["messages"][0].content)
+
+    def test_top_contact_query_returns_highest_receivable(self):
+        result = _accounting_fallback(
+            {"messages": []},
+            "Who do owe me highest money",
+            [],
+            "InquiryAgent",
+        )
+
+        self.assertIn("Highest receivable contact: Alice (Rs. 100)", result["messages"][0].content)
+
+    def test_missing_requested_direction_shows_contact_opposite_balance(self):
+        result = get_ledger_summary.invoke(
+            {"customer_name": "Bob", "direction": "PAYABLE"}
+        )
+
+        self.assertIn("No pending payable balance found for Bob.", result)
+        self.assertIn("Bob: receivable Rs. 60", result)
+
     def test_inquiry_fallback_reports_both_sides_when_both_are_asked(self):
         result = _accounting_fallback(
             {"messages": []},
@@ -181,6 +223,17 @@ class LedgerSummaryTests(unittest.TestCase):
         self.assertIn("Alice | Groceries", result["messages"][0].content)
         self.assertNotIn("Bob |", result["messages"][0].content)
 
+    def test_inquiry_fallback_returns_money_details_for_named_contact(self):
+        result = _accounting_fallback(
+            {"messages": []},
+            "give Alice money detail",
+            [],
+            "InquiryAgent",
+        )
+
+        self.assertIn("Alice | Groceries", result["messages"][0].content)
+        self.assertNotIn("Bob |", result["messages"][0].content)
+
     def test_inquiry_fallback_answers_paid_order_count(self):
         result = _accounting_fallback(
             {"messages": []},
@@ -233,6 +286,111 @@ class LedgerSummaryTests(unittest.TestCase):
         self.assertIn("Alice |", tool_messages[0].content)
         self.assertNotIn("Bob |", tool_messages[0].content)
 
+    def test_inquiry_agent_fills_named_balance_tool_arguments_from_question(self):
+        tool_response = AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_ledger_summary",
+                    "args": {},
+                    "id": "balance-call",
+                }
+            ],
+        )
+        bound_llm = Mock()
+        bound_llm.invoke.side_effect = [
+            tool_response,
+            AIMessage(content="Alice owes you Rs. 100."),
+        ]
+        llm = Mock()
+        llm.bind_tools.return_value = bound_llm
+
+        with patch("agents.has_llm_key", return_value=True), patch(
+            "agents.get_llm", return_value=llm
+        ):
+            result = _run_tool_agent(
+                {"messages": [HumanMessage(content="How much Alice has to give me?")]},
+                INQUIRY_TOOLS,
+                "Use ledger tools.",
+                "InquiryAgent",
+            )
+
+        tool_message = next(
+            message for message in result["messages"] if isinstance(message, ToolMessage)
+        )
+        self.assertIn("Pending receivable (others owe you): Rs. 100", tool_message.content)
+        self.assertIn("- Alice:", tool_message.content)
+        self.assertNotIn("- Bob:", tool_message.content)
+
+    def test_inquiry_agent_corrects_top_query_with_llm_bad_contact_argument(self):
+        tool_response = AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_customer_balance",
+                    "args": {"customer_name": "me highest money"},
+                    "id": "top-call",
+                }
+            ],
+        )
+        bound_llm = Mock()
+        bound_llm.invoke.side_effect = [
+            tool_response,
+            AIMessage(content="Alice owes you the most."),
+        ]
+        llm = Mock()
+        llm.bind_tools.return_value = bound_llm
+
+        with patch("agents.has_llm_key", return_value=True), patch(
+            "agents.get_llm", return_value=llm
+        ):
+            result = _run_tool_agent(
+                {"messages": [HumanMessage(content="Who do owe me highest money?")]},
+                INQUIRY_TOOLS,
+                "Use ledger tools.",
+                "InquiryAgent",
+            )
+
+        tool_message = next(
+            message for message in result["messages"] if isinstance(message, ToolMessage)
+        )
+        self.assertIn("Highest receivable contact: Alice (Rs. 100)", tool_message.content)
+
+    def test_inquiry_agent_corrects_name_for_money_detail_tool_call(self):
+        tool_response = AIMessage(
+            content="",
+            tool_calls=[
+                {
+                    "name": "get_order_history",
+                    "args": {"customer_name": "Alice money"},
+                    "id": "detail-call",
+                }
+            ],
+        )
+        bound_llm = Mock()
+        bound_llm.invoke.side_effect = [
+            tool_response,
+            AIMessage(content="Alice's saved details are listed."),
+        ]
+        llm = Mock()
+        llm.bind_tools.return_value = bound_llm
+
+        with patch("agents.has_llm_key", return_value=True), patch(
+            "agents.get_llm", return_value=llm
+        ):
+            result = _run_tool_agent(
+                {"messages": [HumanMessage(content="Give Alice money detail")]},
+                INQUIRY_TOOLS,
+                "Use history tools.",
+                "InquiryAgent",
+            )
+
+        tool_message = next(
+            message for message in result["messages"] if isinstance(message, ToolMessage)
+        )
+        self.assertIn("Alice | Groceries", tool_message.content)
+        self.assertNotIn("Bob |", tool_message.content)
+
 
 class InquiryRoutingTests(unittest.TestCase):
     def test_routes_balance_and_direction_paraphrases_to_inquiry(self):
@@ -249,6 +407,10 @@ class InquiryRoutingTests(unittest.TestCase):
             "give muneeb data and other",
             "Muneeb's data please",
             "show data for Muneeb",
+            "How much Muneeb has to give me",
+            "How much I owe to Muneeb",
+            "Who do owe me highest money",
+            "give Finch money detail",
         )
         for question in examples:
             with self.subTest(question=question):

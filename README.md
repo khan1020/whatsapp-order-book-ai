@@ -26,7 +26,8 @@ A full-stack AI application that transforms messy WhatsApp chat exports (Roman U
 │   ├── 2-PRD.md           # Product Requirements Document
 │   ├── 3-HLD.md           # High Level Design
 │   ├── 4-LLD.md           # Low Level Design & Schema
-│   └── 5-UI_UX_Brief.md   # UI/UX Brief
+│   ├── 5-UI_UX_Brief.md   # UI/UX Brief
+│   └── 6-Backend-Tools.md  # Backend agent tools and database operations
 ├── backend/
 │   ├── main.py            # FastAPI Server
 │   ├── agents.py          # LangGraph Supervisor & Sub-Agents
@@ -120,6 +121,9 @@ Performs database operations:
 
 ### InquiryAgent
 Answers balances, sales, saved PAID/PENDING counts, and contact-specific transaction histories from read-only database tools.
+
+See the [Backend Tool Reference](docs/6-Backend-Tools.md) for tool inputs,
+database behavior, and natural-language inquiry routing.
 
 ## 💬 Example Interactions
 

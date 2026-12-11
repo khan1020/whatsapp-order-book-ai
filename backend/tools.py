@@ -496,6 +496,15 @@ def get_ledger_summary(
 
         orders = query.order_by(Order.created_at.desc()).all()
         if not orders:
+            if customer_name and normalized_direction:
+                complete_balance = get_ledger_summary.invoke(
+                    {"customer_name": customer_name}
+                )
+                if not complete_balance.startswith("No pending balances found"):
+                    return (
+                        f"No pending {normalized_direction.lower()} balance found for "
+                        f"{customer_name.strip()}.\n{complete_balance}"
+                    )
             scope = f" for {customer_name}" if customer_name else ""
             return f"No pending balances found{scope}."
 
@@ -531,9 +540,25 @@ def get_ledger_summary(
             f"Pending payable (you owe others): Rs. {payable_total:,.0f} "
             f"across {payable_count} entries and {payable_contacts} contacts.",
         ]
+        if normalized_direction and not customer_name:
+            direction_key = normalized_direction.lower()
+            top_name, top_balance = max(
+                balances.items(),
+                key=lambda item: float(item[1][direction_key]),
+            )
+            top_amount = float(top_balance[direction_key])
+            if top_amount:
+                lines.append(
+                    f"Highest {direction_key} contact: {top_name} "
+                    f"(Rs. {top_amount:,.0f})."
+                )
         for name, balance in sorted(
             balances.items(),
-            key=lambda item: float(item[1]["receivable"]) + float(item[1]["payable"]),
+            key=lambda item: (
+                float(item[1][normalized_direction.lower()])
+                if normalized_direction
+                else float(item[1]["receivable"]) + float(item[1]["payable"])
+            ),
             reverse=True,
         ):
             lines.append(

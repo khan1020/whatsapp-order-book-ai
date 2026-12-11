@@ -89,11 +89,13 @@ def _last_human_text(messages: List[BaseMessage]) -> str:
 
 
 def _extract_contact_data_name(text: str) -> Optional[str]:
-    name = r"([A-Za-z][A-Za-z-]*(?:\s+[A-Za-z][A-Za-z-]*){0,2})"
+    name = r"([A-Za-z][A-Za-z-]*(?:\s+[A-Za-z][A-Za-z-]*){0,2}?)"
     patterns = (
         rf"^\s*(?:(?:give|show|fetch|get|find|share|tell)\s+(?:me\s+)?)?"
-        rf"{name}(?:['’]s)?\s+(?:data|details?|info(?:rmation)?|records?|history)\b",
-        rf"\b(?:data|details?|info(?:rmation)?|records?|history)\s+(?:for|about|of)\s+{name}\b",
+        rf"{name}(?:['’]s)?\s+(?:data|details?|info(?:rmation)?|records?|history|"
+        rf"(?:money|balance)\s+details?)\b",
+        rf"\b(?:data|details?|info(?:rmation)?|records?|history|"
+        rf"(?:money|balance)\s+details?)\s+(?:for|about|of)\s+{name}\b",
     )
     return next(
         (match.group(1).strip() for pattern in patterns if (match := re.search(pattern, text, re.I))),
@@ -101,11 +103,108 @@ def _extract_contact_data_name(text: str) -> Optional[str]:
     )
 
 
+def _extract_inquiry_customer_name(text: str) -> Optional[str]:
+    if _is_top_contact_query(text):
+        return None
+    contact_data_name = _extract_contact_data_name(text)
+    if contact_data_name:
+        return contact_data_name
+
+    name = r"([A-Za-z][A-Za-z-]*(?:\s+[A-Za-z][A-Za-z-]*){0,2})"
+    patterns = (
+        rf"\b(?:how much|how many|what)\s+(?:(?:does|do)\s+)?{name}\s+"
+        rf"(?:owe|owes|has\s+to\s+(?:give|pay)|have\s+to\s+(?:give|pay))\b",
+        rf"\b(?:does|do|did)\s+{name}\s+"
+        rf"(?:owe|owes|has\s+to\s+(?:give|pay)|have\s+to\s+(?:give|pay))\b",
+        rf"\b(?:i|we)\s+owe\s+(?:to\s+)?{name}\b",
+        rf"\b{name}\s+(?:owes|has\s+to\s+(?:give|pay))\s+me\b",
+        rf"\b(?:balance|payable|receivable)\s+(?:for|with|of)\s+{name}\b",
+    )
+    non_contacts = {
+        "i",
+        "we",
+        "me",
+        "you",
+        "who",
+        "whom",
+        "someone",
+        "anyone",
+    }
+    for pattern in patterns:
+        match = re.search(pattern, text, re.I)
+        if match and match.group(1).strip().casefold() not in non_contacts:
+            return match.group(1).strip()
+    return None
+
+
+def _infer_inquiry_direction(text: str) -> Optional[str]:
+    lowered = text.lower()
+    asks_receivable = bool(
+        re.search(r"\b(?:owes?|owed)\s+me\b|\b(?:give|pay)\s+me\b", lowered)
+        or any(phrase in lowered for phrase in ("receivable", "lena hai", "mujhe lena"))
+    )
+    asks_payable = bool(
+        re.search(r"\b(?:i|we)\s+owe\b", lowered)
+        or any(
+            phrase in lowered
+            for phrase in (
+                "payable",
+                "who should i pay",
+                "who do i owe",
+                "who do we owe",
+                "dena hai",
+                "mujhe dena",
+                "my debt",
+            )
+        )
+    )
+    if asks_receivable and not asks_payable:
+        return "RECEIVABLE"
+    if asks_payable and not asks_receivable:
+        return "PAYABLE"
+    return None
+
+
+def _is_top_contact_query(text: str) -> bool:
+    lowered = text.lower()
+    asks_rank = bool(re.search(r"\b(?:most|highest|largest|maximum|biggest|top)\b", lowered))
+    asks_ledger = bool(
+        re.search(r"\b(?:owe|owes|owed|payable|receivable|balance|money)\b", lowered)
+    )
+    return asks_rank and asks_ledger
+
+
+def _normalize_inquiry_tool_call(user_text: str, tool: Any, args: dict) -> tuple[Any, dict]:
+    direction = _infer_inquiry_direction(user_text)
+    if _is_top_contact_query(user_text):
+        return get_ledger_summary, {"direction": direction or "RECEIVABLE"}
+
+    contact_data_name = _extract_contact_data_name(user_text)
+    if contact_data_name:
+        return get_order_history, {"customer_name": contact_data_name}
+
+    customer_name = _extract_inquiry_customer_name(user_text)
+    if customer_name:
+        return get_ledger_summary, {
+            "customer_name": customer_name,
+            "direction": direction,
+        }
+
+    tool_args = dict(args)
+    if direction and _tool_name(tool) == _tool_name(get_ledger_summary):
+        tool_args["direction"] = direction
+    return tool, tool_args
+
+
 def _keyword_route(text: str, pending_order: Optional[dict]) -> str:
     lowered = text.lower().strip()
     if pending_order and (lowered in AFFIRM or lowered in DENY):
         return "AccountingAgent"
-    if _extract_contact_data_name(text):
+    if (
+        _extract_contact_data_name(text)
+        or _extract_inquiry_customer_name(text)
+        or _is_top_contact_query(text)
+    ):
         return "InquiryAgent"
     inquiry_hints = (
         "how much",
@@ -174,8 +273,15 @@ def supervisor_agent(state: AgentState) -> dict:
     is_confirm_reply = bool(pending and last_message.lower().strip() in (AFFIRM | DENY))
 
     agent_name = _keyword_route(last_message, pending)
-    has_contact_data_query = bool(_extract_contact_data_name(last_message))
-    if has_llm_key() and not is_confirm_reply and not has_contact_data_query:
+    has_deterministic_inquiry = bool(
+        _extract_contact_data_name(last_message)
+        or (
+            _extract_inquiry_customer_name(last_message)
+            and _infer_inquiry_direction(last_message)
+        )
+        or _is_top_contact_query(last_message)
+    )
+    if has_llm_key() and not is_confirm_reply and not has_deterministic_inquiry:
         try:
             llm = get_llm()
             routing_messages = [
@@ -194,7 +300,8 @@ def supervisor_agent(state: AgentState) -> dict:
                         "payables, receivables, sales totals, transaction/order histories, or paid/pending "
                         "counts and status, including requests like 'give me Muneeb data' or "
                         "'show details for Muneeb'. Treat 'how much I owe X' as a payable inquiry and "
-                        "'how much X owes me' as a receivable inquiry.\n"
+                        "'how much X owes me' or 'how much X has to give me' as receivable inquiries. "
+                        "For highest/most questions, rank contacts in the requested direction.\n"
                         "Do not route a new order/transaction to InquiryAgent just because it has an amount.\n"
                         "Reply with ONLY one of: ParsingAgent, AccountingAgent, InquiryAgent.",
                     ),
@@ -357,11 +464,18 @@ def _run_tool_agent(state: AgentState, tools: list, system_prompt: str, agent_la
                     if not tool:
                         output = f"Unknown tool {call['name']}"
                     else:
-                        output = _invoke_tool(tool, call["args"])
+                        tool_args = dict(call.get("args") or {})
+                        if agent_label == AgentType.INQUIRY.value:
+                            tool, tool_args = _normalize_inquiry_tool_call(
+                                user_text,
+                                tool,
+                                tool_args,
+                            )
+                        output = _invoke_tool(tool, tool_args)
                     tool_messages.append(
                         ToolMessage(content=str(output), tool_call_id=call["id"])
                     )
-                    trace.append(f"{agent_label} used {call['name']}")
+                    trace.append(f"{agent_label} used {_tool_name(tool) or call['name']}")
                 summary = llm.invoke(
                     [SystemMessage(content=system_prompt), *state["messages"], ai_msg, *tool_messages]
                 )
@@ -474,41 +588,18 @@ def _accounting_fallback(state: AgentState, user_text: str, trace: list, agent_l
             "who do i pay",
         ]
     ):
-        name_patterns = (
-            r"\b(?:does|do|did)\s+([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,2})\s+(?:owe|owes)\b",
-            r"\b(?:owe|owing)\s+(?:to\s+)?([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,2})",
-            r"\b(?:balance|payable|receivable)\s+(?:for|with|of)\s+([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,2})",
-        )
-        customer = next(
-            (match.group(1).strip() for pattern in name_patterns if (match := re.search(pattern, user_text, re.I))),
-            None,
-        )
-        asks_payable = any(
-            phrase in lowered
-            for phrase in ("payable", "i owe", "we owe", "dena hai", "mujhe dena", "my debt")
-        )
-        asks_receivable = any(
-            phrase in lowered
-            for phrase in (
-                "receivable",
-                "owes me",
-                "owe me",
-                "owed to me",
-                "am i owed",
-                "i am owed",
-                "lena hai",
-                "mujhe lena",
+        customer = _extract_inquiry_customer_name(user_text)
+        direction = _infer_inquiry_direction(user_text)
+        if _is_top_contact_query(user_text):
+            result = _invoke_tool(
+                get_ledger_summary,
+                {"direction": direction or "RECEIVABLE"},
             )
-        )
-        direction = (
-            "PAYABLE" if asks_payable and not asks_receivable
-            else "RECEIVABLE" if asks_receivable and not asks_payable
-            else None
-        )
-        result = _invoke_tool(
-            get_ledger_summary,
-            {"customer_name": customer, "direction": direction},
-        )
+        else:
+            result = _invoke_tool(
+                get_ledger_summary,
+                {"customer_name": customer, "direction": direction},
+            )
     elif "pending" in lowered or "unpaid" in lowered or "outstanding" in lowered:
         result = _invoke_tool(get_unpaid_orders, {})
     elif "sales" in lowered or "summary" in lowered or "total" in lowered:
@@ -552,7 +643,8 @@ def inquiry_agent(state: AgentState) -> dict:
         "people. Use get_ledger_summary or get_customer_balance for all balance/payable/receivable "
         "questions; use get_order_history for saved paid/pending counts and transaction histories, "
         "including natural-language requests for a contact's data/details. Filter by the requested "
-        "contact/status and tell the user when history is paginated. "
+        "contact/status, rank the requested payable/receivable direction for highest/most questions, "
+        "and tell the user when history is paginated. "
         "Use other tools for sales questions. Always use tools for numbers; "
         "never invent or infer a balance. State clearly whose perspective each amount is from. "
         "If a name matches multiple contacts, explain the ambiguity instead of choosing one.",
