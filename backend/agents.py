@@ -14,6 +14,7 @@ from tools import (
     get_all_orders,
     get_customer_balance,
     get_sales_summary,
+    get_ledger_summary,
     get_unpaid_orders,
     mark_order_paid,
     mark_order_pending,
@@ -28,7 +29,13 @@ ACCOUNTING_TOOLS = [
     get_all_orders,
     get_sales_summary,
 ]
-INQUIRY_TOOLS = [get_customer_balance, get_unpaid_orders, get_sales_summary, get_all_orders]
+INQUIRY_TOOLS = [
+    get_customer_balance,
+    get_ledger_summary,
+    get_unpaid_orders,
+    get_sales_summary,
+    get_all_orders,
+]
 
 
 def _tool_name(tool: Any) -> str:
@@ -86,15 +93,33 @@ def _keyword_route(text: str, pending_order: Optional[dict]) -> str:
         return "AccountingAgent"
     inquiry_hints = (
         "how much",
+        "how many",
         "kitna",
         "total sales",
         "summary",
         "report",
         "owe",
         "owes",
+        "owed",
+        "owing",
         "outstanding",
         "statistics",
         "stats",
+        "payable",
+        "receivable",
+        "who owes",
+        "who do i owe",
+        "who do we owe",
+        "due from",
+        "due to",
+        "balance",
+        "am i owed",
+        "i am owed",
+        "who should i pay",
+        "who do i pay",
+        "need to pay",
+        "have to pay",
+        "money owed",
     )
     accounting_hints = (
         "mark paid",
@@ -135,7 +160,10 @@ def supervisor_agent(state: AgentState) -> dict:
                         "You route shop-owner messages for a WhatsApp Order Book.\n"
                         "ParsingAgent: new order text in Roman Urdu/English.\n"
                         "AccountingAgent: save/confirm, mark paid, list or update orders.\n"
-                        "InquiryAgent: totals, who owes what, business questions.\n"
+                        "InquiryAgent: questions in any wording about balances, amounts/counts owed, "
+                        "payables, receivables, sales totals, or who owes whom. Treat 'how much I owe X' "
+                        "as a payable inquiry and 'how much X owes me' as a receivable inquiry.\n"
+                        "Do not route a new order/transaction to InquiryAgent just because it has an amount.\n"
                         "Reply with ONLY one of: ParsingAgent, AccountingAgent, InquiryAgent.",
                     ),
                     MessagesPlaceholder(variable_name="messages"),
@@ -311,6 +339,9 @@ def _run_tool_agent(state: AgentState, tools: list, system_prompt: str, agent_la
                     "agent_trace": trace,
                     "needs_confirmation": False,
                 }
+            if agent_label == AgentType.INQUIRY.value and _keyword_route(user_text, None) == "InquiryAgent":
+                trace.append(f"{agent_label} answered a ledger inquiry without tools")
+                return _accounting_fallback(state, user_text, trace, agent_label)
             return {
                 "messages": [ai_msg],
                 "active_agent": agent_label,
@@ -334,13 +365,59 @@ def _accounting_fallback(state: AgentState, user_text: str, trace: list, agent_l
             result = "Please specify an order ID, for example: mark order #5 paid."
     elif "pending" in lowered and "mark" in lowered and id_match:
         result = _invoke_tool(mark_order_pending, {"order_id": int(id_match.group(1))})
-    elif any(word in lowered for word in ["owe", "owes", "kitna"]):
-        name_match = re.search(r"(?:does|did|has)\s+([A-Za-z]+)\s+owe", user_text, re.I)
-        customer = name_match.group(1) if name_match else None
-        if not customer:
-            tokens = user_text.split()
-            customer = next((t for t in tokens if t[:1].isupper() and t.lower() not in {"how", "does"}), None)
-        result = _invoke_tool(get_unpaid_orders, {"customer_name": customer})
+    elif any(
+        word in lowered
+        for word in [
+            "owe",
+            "owes",
+            "owed",
+            "owing",
+            "kitna",
+            "payable",
+            "receivable",
+            "how much",
+            "how many",
+            "am i owed",
+            "money owed",
+            "who should i pay",
+            "who do i pay",
+        ]
+    ):
+        name_patterns = (
+            r"\b(?:does|do|did)\s+([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,2})\s+(?:owe|owes)\b",
+            r"\b(?:owe|owing)\s+(?:to\s+)?([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,2})",
+            r"\b(?:balance|payable|receivable)\s+(?:for|with|of)\s+([A-Za-z][A-Za-z'-]*(?:\s+[A-Za-z][A-Za-z'-]*){0,2})",
+        )
+        customer = next(
+            (match.group(1).strip() for pattern in name_patterns if (match := re.search(pattern, user_text, re.I))),
+            None,
+        )
+        asks_payable = any(
+            phrase in lowered
+            for phrase in ("payable", "i owe", "we owe", "dena hai", "mujhe dena", "my debt")
+        )
+        asks_receivable = any(
+            phrase in lowered
+            for phrase in (
+                "receivable",
+                "owes me",
+                "owe me",
+                "owed to me",
+                "am i owed",
+                "i am owed",
+                "lena hai",
+                "mujhe lena",
+            )
+        )
+        direction = (
+            "PAYABLE" if asks_payable and not asks_receivable
+            else "RECEIVABLE" if asks_receivable and not asks_payable
+            else None
+        )
+        result = _invoke_tool(
+            get_ledger_summary,
+            {"customer_name": customer, "direction": direction},
+        )
     elif "pending" in lowered or "unpaid" in lowered or "outstanding" in lowered:
         result = _invoke_tool(get_unpaid_orders, {})
     elif "sales" in lowered or "summary" in lowered or "total" in lowered:
@@ -376,8 +453,15 @@ def inquiry_agent(state: AgentState) -> dict:
     return _run_tool_agent(
         state,
         INQUIRY_TOOLS,
-        "You are the InquiryAgent. Answer who owes what, today's sales, and unpaid totals. "
-        "Always use tools for numbers. Never invent balances.",
+        "You are the InquiryAgent for a shop ledger. Understand natural English and Roman Urdu, "
+        "including paraphrases and spelling variations. PAYABLE / dena hai means you owe the contact; "
+        "RECEIVABLE / lena hai means the contact owes you. 'How much do I owe X?' asks for X's payable "
+        "balance; 'how much does X owe me?' asks for X's receivable balance. For 'how many' questions, "
+        "report both the pending amount and entry count, and include contact count when asking how many "
+        "people. Use get_ledger_summary or get_customer_balance for all balance/payable/receivable "
+        "questions, and other tools for sales or order-history questions. Always use tools for numbers; "
+        "never invent or infer a balance. State clearly whose perspective each amount is from. "
+        "If a name matches multiple contacts, explain the ambiguity instead of choosing one.",
         AgentType.INQUIRY.value,
     )
 

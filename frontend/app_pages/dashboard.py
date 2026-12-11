@@ -1,4 +1,5 @@
 from collections import defaultdict
+import re
 
 import pandas as pd
 import streamlit as st
@@ -198,55 +199,114 @@ def _render_live_ledger() -> None:
             },
         )
     else:
+        contact_groups: dict[str, list[dict]] = defaultdict(list)
+        for order in orders:
+            phone = re.sub(r"\D", "", str(order.get("customer_phone") or ""))
+            name = str(order.get("customer_name") or "Unknown").strip()
+            contact_key = f"phone:{phone}" if phone else f"name:{name.casefold()}"
+            contact_groups[contact_key].append(order)
+
         with st.grid(2, gap="medium"):
-            for order in orders:
-                paid = order.get("payment_status") == "PAID"
-                dir_val = order.get("direction", "RECEIVABLE")
-                source = order.get("source", "chat")
-                items = order.get("items") or []
-                item_line = ", ".join(
-                    f"{item.get('quantity', '')} {item.get('item_name', '')}".strip() for item in items
+            for contact_orders in sorted(
+                contact_groups.values(),
+                key=lambda group: sum(float(order.get("total_price") or 0) for order in group),
+                reverse=True,
+            ):
+                names = [
+                    str(order.get("customer_name") or "").strip()
+                    for order in contact_orders
+                    if order.get("customer_name")
+                    and str(order.get("customer_name")).strip().casefold() != "unknown"
+                    and not str(order.get("customer_name")).strip().lstrip("+").isdigit()
+                ]
+                contact_name = names[0] if names else str(contact_orders[0].get("customer_name") or "Unknown")
+                pending_receivable = sum(
+                    float(order.get("total_price") or 0)
+                    for order in contact_orders
+                    if order.get("payment_status") != "PAID"
+                    and order.get("direction", "RECEIVABLE") == "RECEIVABLE"
                 )
-                created = (order.get("created_at") or "")[:10]
+                pending_payable = sum(
+                    float(order.get("total_price") or 0)
+                    for order in contact_orders
+                    if order.get("payment_status") != "PAID"
+                    and order.get("direction", "RECEIVABLE") == "PAYABLE"
+                )
                 with st.container(border=True):
                     with st.container(horizontal=True, vertical_alignment="center"):
-                        st.markdown(f"**{order.get('customer_name', 'Unknown')}**")
-                        if dir_val == "RECEIVABLE":
-                            st.badge("Lena hai", icon=":material/arrow_downward:", color="blue")
-                        else:
-                            st.badge("Dena hai", icon=":material/arrow_upward:", color="orange")
-                        if paid:
-                            st.badge("Paid", icon=":material/check_circle:", color="green")
-                        else:
-                            st.badge("Pending", icon=":material/schedule:", color="red")
-                    st.markdown(
-                        f"{item_line}  \n**{rupees(order.get('total_price'))}** · {created} · #{order['id']} · `{source}`"
-                    )
-
-                    toggle_key = f"paid_{order['id']}"
-                    st.session_state[toggle_key] = paid
-
-                    with st.container(horizontal=True, vertical_alignment="center"):
-                        st.toggle(
-                            "Paid",
-                            key=toggle_key,
-                            help="Flip between pending and paid",
-                            on_change=_flip_status,
-                            args=(order["id"], toggle_key),
+                        st.markdown(f"**{contact_name}**")
+                        st.badge(
+                            f"{len(contact_orders)} transaction{'s' if len(contact_orders) != 1 else ''}",
+                            icon=":material/receipt_long:",
                         )
-                        delete = st.button(
-                            "",
-                            icon=":material/delete:",
-                            key=f"del_{order['id']}",
-                            help="Delete this entry",
-                        )
-                    if delete:
-                        del_res = remove_order(order["id"])
-                        if del_res.get("ok"):
-                            st.toast(del_res.get("message", "Entry deleted."), icon=":material/delete:")
-                            st.rerun()
-                        else:
-                            st.error(del_res.get("message", "Could not delete entry."), icon=":material/error:")
+                    with st.container(horizontal=True):
+                        st.metric("Owed to you", rupees(pending_receivable))
+                        st.metric("You owe", rupees(pending_payable))
+                    net_balance = pending_receivable - pending_payable
+                    if net_balance > 0:
+                        st.caption(f"Net: you should receive {rupees(net_balance)}")
+                    elif net_balance < 0:
+                        st.caption(f"Net: you owe {rupees(abs(net_balance))}")
+                    else:
+                        st.caption("Net balance: settled")
+
+                    with st.expander(
+                        f"Transaction history ({len(contact_orders)})",
+                        icon=":material/history:",
+                    ):
+                        for order in contact_orders:
+                            paid = order.get("payment_status") == "PAID"
+                            dir_val = order.get("direction", "RECEIVABLE")
+                            items = order.get("items") or []
+                            item_line = ", ".join(
+                                f"{item.get('quantity', '')} {item.get('item_name', '')}".strip()
+                                for item in items
+                            )
+                            created = (order.get("created_at") or "")[:10]
+                            with st.container(border=True):
+                                st.markdown(
+                                    f"**{item_line or 'Entry'} · {rupees(order.get('total_price'))}**"
+                                )
+                                st.caption(
+                                    f"#{order['id']} · {created} · "
+                                    f"{'Lena hai' if dir_val == 'RECEIVABLE' else 'Dena hai'} · "
+                                    f"{order.get('source', 'chat')}"
+                                )
+                                st.badge(
+                                    "Paid" if paid else "Pending",
+                                    icon=":material/check_circle:" if paid else ":material/schedule:",
+                                    color="green" if paid else "red",
+                                )
+                                toggle_key = f"paid_{order['id']}"
+                                if toggle_key not in st.session_state:
+                                    st.session_state[toggle_key] = paid
+                                with st.container(horizontal=True, vertical_alignment="center"):
+                                    st.toggle(
+                                        "Paid",
+                                        key=toggle_key,
+                                        help="Flip between paid and pending",
+                                        on_change=_flip_status,
+                                        args=(order["id"], toggle_key),
+                                    )
+                                    delete = st.button(
+                                        "",
+                                        icon=":material/delete:",
+                                        key=f"del_{order['id']}",
+                                        help="Delete this entry",
+                                    )
+                                if delete:
+                                    del_res = remove_order(order["id"])
+                                    if del_res.get("ok"):
+                                        st.toast(
+                                            del_res.get("message", "Entry deleted."),
+                                            icon=":material/delete:",
+                                        )
+                                        st.rerun()
+                                    else:
+                                        st.error(
+                                            del_res.get("message", "Could not delete entry."),
+                                            icon=":material/error:",
+                                        )
 
     events = get_webhook_events(limit=15)
     with st.expander(f"Live WhatsApp webhook feed ({len(events)})", icon=":material/cell_tower:"):

@@ -59,21 +59,26 @@ let qrGeneration = 0;
 // Cache contact names by JID so outgoing (fromMe) messages resolve the recipient's name
 const contactNames = new Map();
 const phoneToName = new Map();
+const contactNamePriority = new Map();
 
-function cacheContactName(jids, name) {
+function cacheContactName(jids, name, priority = 1) {
   for (const jid of jids) {
     if (!jid) continue;
     const phone = jidToPhone(jid);
-    contactNames.set(jid, name);
-    contactNames.set(phone, name);
-    phoneToName.set(phone, name);
+    for (const key of [jid, phone]) {
+      if (priority < (contactNamePriority.get(key) || 0)) continue;
+      contactNamePriority.set(key, priority);
+      contactNames.set(key, name);
+      phoneToName.set(key, name);
+    }
   }
 }
 
 function cacheContacts(contacts = []) {
   for (const c of contacts) {
-    const name = c.notify || c.name || c.verifiedName;
-    if (name) cacheContactName([c.id, c.jid, c.lid], name);
+    if (c.name) cacheContactName([c.id, c.jid, c.lid], c.name, 3);
+    else if (c.notify) cacheContactName([c.id, c.jid, c.lid], c.notify, 2);
+    else if (c.verifiedName) cacheContactName([c.id, c.jid, c.lid], c.verifiedName, 1);
   }
 }
 
@@ -219,8 +224,9 @@ async function startBridge() {
 
   sock.ev.on("contacts.update", (updates) => {
     for (const c of updates) {
-      const name = c.notify || c.name || c.verifiedName;
-      if (c.id && name) cacheContactName([c.id], name);
+      if (c.name) cacheContactName([c.id], c.name, 3);
+      else if (c.notify) cacheContactName([c.id], c.notify, 2);
+      else if (c.verifiedName) cacheContactName([c.id], c.verifiedName, 1);
     }
   });
 
@@ -290,11 +296,11 @@ async function startBridge() {
       let resolvedName = null;
       try {
         const c = sock.contacts ? (sock.contacts[jid] || Object.values(sock.contacts).find((x) => jidToPhone(x.id || "") === phone)) : null;
-        if (c) resolvedName = c.notify || c.name || c.verifiedName || null;
+        if (c) resolvedName = c.name || c.notify || c.verifiedName || null;
       } catch {}
       const senderName = fromMe
-        ? resolvedName || phoneToName.get(phone) || contactNames.get(jid) || contactNames.get(phone) || phone
-        : msg.pushName || contactNames.get(jid) || contactNames.get(phone) || resolvedName || phone;
+        ? contactNames.get(jid) || contactNames.get(phone) || phoneToName.get(phone) || resolvedName || phone
+        : contactNames.get(jid) || contactNames.get(phone) || msg.pushName || resolvedName || phone;
 
       await forwardToWebhook({
         sender_name: senderName,

@@ -120,6 +120,7 @@ def order_to_dict(order: Order) -> dict:
     return {
         "id": order.id,
         "customer_name": order.customer.name if order.customer else "Unknown",
+        "customer_phone": order.customer.phone if order.customer else None,
         "items": [
             {
                 "item_name": order.item_name,

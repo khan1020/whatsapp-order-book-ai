@@ -468,9 +468,87 @@ def get_unpaid_orders(customer_name: Optional[str] = None) -> str:
 
 
 @tool
+def get_ledger_summary(
+    customer_name: Optional[str] = None,
+    direction: Optional[str] = None,
+) -> str:
+    """Report exact pending balances and counts, overall or for a customer.
+
+    direction can be PAYABLE (you owe them) or RECEIVABLE (they owe you).
+    """
+    normalized_direction = direction.upper() if direction else None
+    if normalized_direction and normalized_direction not in {"PAYABLE", "RECEIVABLE"}:
+        return "Invalid direction. Use PAYABLE or RECEIVABLE."
+
+    db = SessionLocal()
+    try:
+        query = (
+            db.query(Order)
+            .options(joinedload(Order.customer))
+            .join(Customer)
+            .filter(Order.payment_status == PaymentStatus.PENDING)
+        )
+        if customer_name:
+            query = query.filter(Customer.name.ilike(f"%{customer_name.strip()}%"))
+        if normalized_direction:
+            query = query.filter(Order.direction == OrderDirection(normalized_direction))
+
+        orders = query.order_by(Order.created_at.desc()).all()
+        if not orders:
+            scope = f" for {customer_name}" if customer_name else ""
+            return f"No pending balances found{scope}."
+
+        balances: dict[str, dict[str, float | int]] = {}
+        for order in orders:
+            name = order.customer.name if order.customer else "Unknown"
+            balance = balances.setdefault(
+                name,
+                {"receivable": 0.0, "payable": 0.0, "receivable_count": 0, "payable_count": 0},
+            )
+            direction_value = (
+                order.direction.value
+                if isinstance(order.direction, OrderDirection)
+                else str(order.direction or OrderDirection.RECEIVABLE.value)
+            )
+            key = "payable" if direction_value == OrderDirection.PAYABLE.value else "receivable"
+            balance[key] += float(order.price or 0)
+            balance[f"{key}_count"] += 1
+
+        receivable_total = sum(float(item["receivable"]) for item in balances.values())
+        payable_total = sum(float(item["payable"]) for item in balances.values())
+        receivable_count = sum(int(item["receivable_count"]) for item in balances.values())
+        payable_count = sum(int(item["payable_count"]) for item in balances.values())
+        receivable_contacts = sum(
+            1 for item in balances.values() if int(item["receivable_count"]) > 0
+        )
+        payable_contacts = sum(
+            1 for item in balances.values() if int(item["payable_count"]) > 0
+        )
+        lines = [
+            f"Pending receivable (others owe you): Rs. {receivable_total:,.0f} "
+            f"across {receivable_count} entries and {receivable_contacts} contacts.",
+            f"Pending payable (you owe others): Rs. {payable_total:,.0f} "
+            f"across {payable_count} entries and {payable_contacts} contacts.",
+        ]
+        for name, balance in sorted(
+            balances.items(),
+            key=lambda item: float(item[1]["receivable"]) + float(item[1]["payable"]),
+            reverse=True,
+        ):
+            lines.append(
+                f"- {name}: receivable Rs. {float(balance['receivable']):,.0f} "
+                f"({int(balance['receivable_count'])} entries); payable Rs. "
+                f"{float(balance['payable']):,.0f} ({int(balance['payable_count'])} entries)."
+            )
+        return "\n".join(lines)
+    finally:
+        db.close()
+
+
+@tool
 def get_customer_balance(customer_name: str) -> str:
-    """Return how much a named customer owes or is owed."""
-    return get_unpaid_orders.invoke({"customer_name": customer_name})
+    """Return a named customer's pending payable and receivable totals and entry counts."""
+    return get_ledger_summary.invoke({"customer_name": customer_name})
 
 
 @tool

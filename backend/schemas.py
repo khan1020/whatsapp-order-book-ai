@@ -54,6 +54,7 @@ class OrderCreate(BaseModel):
 class OrderResponse(BaseModel):
     id: int
     customer_name: str
+    customer_phone: Optional[str] = None
     items: List[OrderItem]
     total_price: float
     payment_status: PaymentStatus
