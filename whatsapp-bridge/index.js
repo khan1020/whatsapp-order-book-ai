@@ -269,12 +269,16 @@ async function startBridge() {
       const fromMe = Boolean(msg.key.fromMe);
       const phone = jidToPhone(jid);
 
+const phoneToName = new Map();
+
+// inside messages.upsert handler:
       if (!fromMe && msg.pushName) {
         contactNames.set(jid, msg.pushName);
+        phoneToName.set(phone, msg.pushName);
       }
 
       const senderName = fromMe
-        ? contactNames.get(jid) || phone
+        ? phoneToName.get(phone) || contactNames.get(jid) || phone
         : msg.pushName || contactNames.get(jid) || phone;
 
       await forwardToWebhook({
