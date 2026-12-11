@@ -8,13 +8,17 @@ const { createServer } = require("node:http");
 const { timingSafeEqual } = require("node:crypto");
 const pino = require("pino");
 const QRCode = require("qrcode");
+const qrcodeTerminal = require("qrcode-terminal");
 
-const API_BASE_URL = process.env.API_BASE_URL || "http://localhost:8000";
+const API_BASE_URL = (process.env.API_BASE_URL || "http://localhost:8000")
+  .trim()
+  .replace(/\/+$/, "");
 const WEBHOOK_URL = `${API_BASE_URL}/api/webhook/whatsapp`;
 const ALLOW_GROUPS = process.env.ALLOW_GROUPS === "true";
 const BRIDGE_PORT = Number.parseInt(process.env.PORT || process.env.BRIDGE_UI_PORT || "3001", 10);
 const BRIDGE_API_TOKEN = process.env.BRIDGE_API_TOKEN || "";
 const AUTH_DIR = process.env.AUTH_DIR || "./auth_info";
+const IS_RAILWAY = Boolean(process.env.RAILWAY_PROJECT_ID || process.env.RAILWAY_ENVIRONMENT_NAME);
 let bridgeStatus = "Starting";
 let qrDataUrl = null;
 let lastError = null;
@@ -83,6 +87,24 @@ function startStatusServer(port = BRIDGE_PORT) {
   });
 }
 
+function validateBackendUrl(apiBaseUrl, isRailway) {
+  if (!isRailway) return;
+  if (!apiBaseUrl) {
+    throw new Error("Set API_BASE_URL to the deployed FastAPI backend URL on Railway.");
+  }
+
+  const { hostname } = new URL(apiBaseUrl);
+  if (["localhost", "127.0.0.1", "::1"].includes(hostname)) {
+    throw new Error("API_BASE_URL points to localhost; use the deployed FastAPI backend URL on Railway.");
+  }
+}
+
+function printTerminalQr(qr) {
+  qrcodeTerminal.generate(qr, { small: true }, (renderedQr) => {
+    console.log(renderedQr);
+  });
+}
+
 function extractText(message) {
   if (!message) return "";
   return (
@@ -106,8 +128,9 @@ async function forwardToWebhook(payload) {
       body: JSON.stringify(payload),
     });
     const data = await res.json();
+    const detail = data.summary || data.reason || "";
     console.log(
-      `[${payload.from_me ? "OUT" : "IN"}] ${payload.sender_name} (${payload.phone}): "${payload.text}" -> ${data.status} (${data.summary || ""})`
+      `[${payload.from_me ? "OUT" : "IN"}] ${payload.sender_name} (${payload.phone}): "${payload.text}" -> ${data.status} (${detail})`
     );
   } catch (err) {
     console.error(`Webhook error (${WEBHOOK_URL}):`, err.message);
@@ -146,16 +169,22 @@ async function startBridge() {
       const currentQrGeneration = ++qrGeneration;
       bridgeStatus = "Waiting for QR scan";
       lastError = null;
-      QRCode.toDataURL(qr, { margin: 2, width: 320 })
-        .then((dataUrl) => {
-          if (currentQrGeneration === qrGeneration) qrDataUrl = dataUrl;
-        })
-        .catch((err) => {
-          if (currentQrGeneration === qrGeneration) {
-            lastError = "Could not generate the pairing QR code.";
-            console.error("QR generation failed:", err);
-          }
-        });
+      if (!IS_RAILWAY) {
+        console.log("Scan this QR with WhatsApp → Linked devices → Link a device:");
+        printTerminalQr(qr);
+      }
+      if (BRIDGE_API_TOKEN) {
+        QRCode.toDataURL(qr, { margin: 2, width: 320 })
+          .then((dataUrl) => {
+            if (currentQrGeneration === qrGeneration) qrDataUrl = dataUrl;
+          })
+          .catch((err) => {
+            if (currentQrGeneration === qrGeneration) {
+              lastError = "Could not generate the pairing QR code.";
+              console.error("QR generation failed:", err);
+            }
+          });
+      }
     }
     if (connection === "close") {
       const statusCode = lastDisconnect?.error?.output?.statusCode;
@@ -213,12 +242,21 @@ async function startBridge() {
 }
 
 if (require.main === module) {
-  startStatusServer()
+  Promise.resolve()
+    .then(() => {
+      if (IS_RAILWAY && !BRIDGE_API_TOKEN) {
+        throw new Error("BRIDGE_API_TOKEN must be set before starting the bridge on Railway.");
+      }
+      validateBackendUrl(API_BASE_URL, IS_RAILWAY);
+      if (BRIDGE_API_TOKEN) return startStatusServer();
+      console.log("Local terminal pairing enabled; status API is disabled.");
+      return null;
+    })
     .then(startBridge)
     .catch((err) => {
-      console.error("Failed to start WhatsApp bridge:", err);
+      console.error("Failed to start WhatsApp bridge:", err.message || err);
       process.exit(1);
     });
 }
 
-module.exports = { startStatusServer };
+module.exports = { printTerminalQr, startStatusServer, validateBackendUrl };

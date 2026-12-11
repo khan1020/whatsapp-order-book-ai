@@ -72,6 +72,6 @@ The workflow uses `AgentState` with chat messages, `next_agent`, parsed order da
 
 ## WhatsApp Bridge
 
-`whatsapp-bridge/index.js` runs as a Railway service and uses Baileys to link the WhatsApp session. It forwards financial messages and live events to `API_BASE_URL/api/webhook/whatsapp`. Set `AUTH_DIR` to a directory on the service's persistent volume so credentials survive restarts.
+`whatsapp-bridge/index.js` runs locally and uses Baileys to link the WhatsApp session. It forwards messages and live events to `API_BASE_URL/api/webhook/whatsapp`. The QR is printed only in the local terminal, and session credentials are stored in `whatsapp-bridge/auth_info/`.
 
-The bridge exposes `/health` and a bearer-token-protected `GET /api/status`. The latter returns the current connection state and temporary QR image. The Streamlit server polls it using `BRIDGE_STATUS_URL` and `BRIDGE_API_TOKEN`; the browser never receives the bridge token. QR display requires Google OIDC sign-in and an allowlisted email (`PAIRING_ALLOWED_EMAILS`).
+When `BRIDGE_API_TOKEN` is configured, the bridge can also expose `/health` and a bearer-token-protected `GET /api/status`. Local terminal mode omits the status server when the token is not set. The Streamlit UI does not poll the bridge or display the QR.
