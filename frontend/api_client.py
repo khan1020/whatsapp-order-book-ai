@@ -8,7 +8,13 @@ from dotenv import load_dotenv
 load_dotenv()
 
 # Precedence: Streamlit secrets (Streamlit Cloud) -> Environment variable -> Fallback to localhost
-API_BASE_URL = st.secrets.get("API_BASE_URL") if hasattr(st, "secrets") and "API_BASE_URL" in st.secrets else os.getenv("API_BASE_URL", "http://localhost:8000")
+try:
+    if hasattr(st, "secrets") and "API_BASE_URL" in st.secrets:
+        API_BASE_URL = st.secrets["API_BASE_URL"]
+    else:
+        API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8000")
+except Exception:
+    API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8000")
 
 
 def chat(message: str, thread_id: str, auto_save: bool = False) -> dict[str, Any]:
