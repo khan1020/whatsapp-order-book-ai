@@ -199,7 +199,7 @@ async function startBridge() {
   sock.ev.on("contacts.upsert", (contacts) => {
     for (const c of contacts) {
       const name = c.notify || c.name || c.verifiedName;
-      if (c.id && name) contactNames.set(c.id, name);
+      if (c.id && name) { contactNames.set(c.id, name); contactNames.set(jidToPhone(c.id), name); }
     }
   });
 
