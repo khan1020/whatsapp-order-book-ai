@@ -47,6 +47,10 @@ with st.container(border=True):
                 st.error(error)
             if status == "Connected":
                 st.success("WhatsApp is linked! Keep the bridge running to receive messages.", icon=":material/check_circle:")
+                if st.button("Disconnect WhatsApp", type="secondary"):
+                    requests.post(f"{API_BASE_URL}/api/bridge/reset", timeout=5)
+                    st.success("Reset requested. Restart the bridge to scan a new QR code.")
+                    st.rerun()
         else:
             st.warning("Bridge status not available.")
     except Exception:

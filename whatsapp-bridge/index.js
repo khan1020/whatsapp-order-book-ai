@@ -12,6 +12,31 @@ const QRCode = require("qrcode");
 const API_BASE_URL = process.env.API_BASE_URL || "http://localhost:8000";
 const WEBHOOK_URL = `${API_BASE_URL}/api/webhook/whatsapp`;
 const ALLOW_GROUPS = process.env.ALLOW_GROUPS === "true";
+const BRIDGE_COMMAND_URL = `${API_BASE_URL}/api/bridge/command`;
+const BRIDGE_ACK_URL = `${API_BASE_URL}/api/bridge/ack`;
+
+async function pollBridgeCommand() {
+  try {
+    const res = await fetch(BRIDGE_COMMAND_URL);
+    if (!res.ok) return;
+    const data = await res.json();
+    if (data.action === "reset") {
+      console.log("Reset requested from UI. Clearing auth_info and restarting...");
+      const fs = require("fs");
+      const path = require("path");
+      const authDir = path.resolve(AUTH_DIR);
+      if (fs.existsSync(authDir)) {
+        fs.rmSync(authDir, { recursive: true, force: true });
+      }
+      try {
+        await fetch(BRIDGE_ACK_URL, { method: "POST" });
+      } catch {}
+      process.exit(0); // Railway/container restarts automatically; locally user reruns
+    }
+  } catch (err) {
+    // ignore
+  }
+}
 const BRIDGE_STATUS_URL = `${API_BASE_URL}/api/bridge/status`;
 
 async function pushBridgeStatus(status, qr = null, error = null) {
@@ -25,7 +50,7 @@ async function pushBridgeStatus(status, qr = null, error = null) {
     console.error("Failed to push bridge status:", err.message);
   }
 }
-const BRIDGE_UI_PORT = Number.parseInt(process.env.BRIDGE_UI_PORT || "3001", 10);
+const AUTH_DIR = process.env.AUTH_DIR || "./auth_info";
 let bridgeStatus = "Starting";
 let qrDataUrl = null;
 let lastError = null;

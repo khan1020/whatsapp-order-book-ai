@@ -190,6 +190,7 @@ async def whatsapp_webhook(payload: WhatsAppWebhookPayload):
 
 # In-memory bridge status (single bridge instance pushes updates)
 _bridge_status: dict = {"status": "Starting", "qr": None, "error": None}
+_bridge_command: dict = {"action": None}
 
 
 @api.post("/api/bridge/status")
@@ -206,6 +207,26 @@ async def update_bridge_status(payload: WhatsAppBridgeStatus):
 @api.get("/api/bridge/status", response_model=WhatsAppBridgeStatus)
 async def get_bridge_status():
     return WhatsAppBridgeStatus(**_bridge_status)
+
+
+@api.get("/api/bridge/command")
+async def get_bridge_command():
+    return _bridge_command
+
+
+@api.post("/api/bridge/reset")
+async def reset_bridge():
+    global _bridge_command, _bridge_status
+    _bridge_command = {"action": "reset"}
+    _bridge_status = {"status": "Resetting", "qr": None, "error": None}
+    return {"ok": True}
+
+
+@api.post("/api/bridge/ack")
+async def ack_bridge_command():
+    global _bridge_command
+    _bridge_command = {"action": None}
+    return {"ok": True}
 
 
 @api.get("/api/webhook/events", response_model=list[WebhookEventResponse])
