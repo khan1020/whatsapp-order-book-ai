@@ -70,6 +70,13 @@ function cacheContactName(jids, name) {
   }
 }
 
+function cacheContacts(contacts = []) {
+  for (const c of contacts) {
+    const name = c.notify || c.name || c.verifiedName;
+    if (name) cacheContactName([c.id, c.jid, c.lid], name);
+  }
+}
+
 const pairingPage = `<!doctype html>
 <html lang="en">
 <head>
@@ -207,12 +214,8 @@ async function startBridge() {
 
   sock.ev.on("creds.update", saveCreds);
 
-  sock.ev.on("contacts.upsert", (contacts) => {
-    for (const c of contacts) {
-      const name = c.notify || c.name || c.verifiedName;
-      if (name) cacheContactName([c.id, c.jid, c.lid], name);
-    }
-  });
+  sock.ev.on("contacts.upsert", cacheContacts);
+  sock.ev.on("messaging-history.set", ({ contacts }) => cacheContacts(contacts));
 
   sock.ev.on("contacts.update", (updates) => {
     for (const c of updates) {
