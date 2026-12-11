@@ -11,7 +11,7 @@ from langgraph.graph.message import add_messages
 from llm import get_llm, has_llm_key
 from schemas import AgentType
 from tools import (
-    add_order_to_db,
+    save_order as add_order_to_db,
     get_all_orders,
     get_customer_balance,
     get_sales_summary,
