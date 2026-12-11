@@ -2,10 +2,65 @@ from datetime import datetime
 
 import streamlit as st
 
+import requests
+
 from api_client import API_BASE_URL, health
+
+BRIDGE_PAIRING_URL = "http://127.0.0.1:3001/"
 
 st.title("Settings", icon=":material/settings:")
 st.caption("Backend connection, conversation memory, and multi-agent architecture.")
+
+with st.container(border=True):
+    st.subheader("Connect WhatsApp", anchor=False)
+    st.markdown(
+        "Link the Baileys bridge to your WhatsApp account. The pairing page runs only on "
+        "the computer where the bridge is started; your QR code is not sent to Railway."
+    )
+    st.markdown(
+        """
+1. On the computer where you want the bridge to run, open a terminal in the project folder.
+2. Start the bridge:
+   ```powershell
+   cd .\\whatsapp-bridge
+   npm install
+   $env:API_BASE_URL = "https://whatsapp-order-book-ai-production.up.railway.app"
+   npm start
+   ```
+3. Open the local pairing page below.
+4. On your phone, open **WhatsApp → Linked devices → Link a device** and scan the QR code.
+5. Leave the bridge terminal running. The page will show **Connected** when linking succeeds.
+"""
+    )
+    # Display QR code pushed to backend by local bridge
+    try:
+        resp = requests.get(f"{API_BASE_URL}/api/bridge/status", timeout=5)
+        if resp.status_code == 200:
+            data = resp.json()
+            status = data.get("status", "Starting")
+            qr = data.get("qr")
+            error = data.get("error")
+            st.markdown(f"**Bridge Status:** `{status}`")
+            if qr:
+                st.image(qr, caption="Scan with WhatsApp → Linked devices → Link a device")
+            if error:
+                st.error(error)
+            if status == "Connected":
+                st.success("WhatsApp is linked! Keep the bridge running to receive messages.", icon=":material/check_circle:")
+        else:
+            st.warning("Bridge status not available.")
+    except Exception:
+        st.warning("Cannot reach backend bridge status endpoint.")
+
+    st.link_button(
+        "Open pairing page in a new tab (local bridge)",
+        BRIDGE_PAIRING_URL,
+        width="stretch",
+    )
+    st.caption(
+        "Run `npm start` in `whatsapp-bridge` on your computer. "
+        "The QR code is rendered directly above in the dashboard without authentication."
+    )
 
 with st.container(border=True):
     st.subheader("API connection", anchor=False)

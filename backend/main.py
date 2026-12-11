@@ -27,6 +27,7 @@ from schemas import (
     StatusUpdate,
     WebhookEventResponse,
     WhatsAppWebhookPayload,
+    WhatsAppBridgeStatus,
 )
 from tools import delete_order, save_order, set_order_status, is_money_message
 
@@ -187,6 +188,26 @@ async def whatsapp_webhook(payload: WhatsAppWebhookPayload):
             summary=str(exc),
         )
         raise HTTPException(status_code=500, detail=str(exc)) from exc
+
+
+# In-memory bridge status (single bridge instance pushes updates)
+_bridge_status: dict = {"status": "Starting", "qr": None, "error": None}
+
+
+@api.post("/api/bridge/status")
+async def update_bridge_status(payload: WhatsAppBridgeStatus):
+    global _bridge_status
+    _bridge_status = {
+        "status": payload.status,
+        "qr": payload.qr,
+        "error": payload.error,
+    }
+    return {"ok": True}
+
+
+@api.get("/api/bridge/status", response_model=WhatsAppBridgeStatus)
+async def get_bridge_status():
+    return WhatsAppBridgeStatus(**_bridge_status)
 
 
 @api.get("/api/webhook/events", response_model=list[WebhookEventResponse])

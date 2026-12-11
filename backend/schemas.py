@@ -78,10 +78,6 @@ class StatsResponse(BaseModel):
     paid_today: float
 
 
-class MarkPaidRequest(BaseModel):
-    order_id: int
-
-
 class StatusUpdate(BaseModel):
     payment_status: PaymentStatus
 
@@ -103,3 +99,9 @@ class WebhookEventResponse(BaseModel):
     status: str
     summary: Optional[str] = None
     created_at: Optional[datetime] = None
+
+
+class WhatsAppBridgeStatus(BaseModel):
+    status: str = "Starting"
+    qr: Optional[str] = None
+    error: Optional[str] = None

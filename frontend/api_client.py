@@ -17,6 +17,16 @@ except Exception:
     API_BASE_URL = os.getenv("API_BASE_URL", "http://localhost:8000")
 
 
+def _normalize_api_base_url(value: Any) -> str:
+    url = str(value or "").strip().rstrip("/")
+    if url and not url.startswith(("http://", "https://")):
+        url = f"https://{url}"
+    return url or "http://localhost:8000"
+
+
+API_BASE_URL = _normalize_api_base_url(API_BASE_URL)
+
+
 def chat(message: str, thread_id: str, auto_save: bool = False) -> dict[str, Any]:
     try:
         response = requests.post(
