@@ -78,27 +78,28 @@ streamlit run app.py
 ```
 Frontend runs on `http://localhost:8501`
 
-### 3. WhatsApp Pairing on Railway
+### 3. Local WhatsApp Pairing
 
-The deployed Settings page displays the live QR. Run the bridge as a separate Railway service from this repository:
+The deployed Settings page does not display a pairing QR. Run the bridge on your computer so the QR appears only in your terminal. From the repository root, set `API_BASE_URL` to your backend's public URL:
 
-1. Create a Railway service from the same GitHub repository and set its root directory to `whatsapp-bridge`. Use `npm ci` as the build command and `npm start` as the start command.
-2. Attach a Railway volume mounted at `/data`. Set `AUTH_DIR=/data/auth_info` so the linked WhatsApp session survives service restarts.
-3. Set these bridge-service variables:
-   - `API_BASE_URL`: the public HTTPS URL of the FastAPI backend.
-   - `BRIDGE_API_TOKEN`: a long random secret.
-   - `AUTH_DIR=/data/auth_info`.
-4. Generate a public domain for the bridge service. Its QR status endpoint is protected by `BRIDGE_API_TOKEN`.
-5. In the frontend Railway service, set the start command to `python start.py` and configure:
-   - `BRIDGE_STATUS_URL`: the bridge service's HTTPS domain.
-   - `BRIDGE_API_TOKEN`: the same secret used by the bridge service.
-   - `PAIRING_ALLOWED_EMAILS`: the Google account authorized to see the QR.
-   - `GOOGLE_CLIENT_ID` and `GOOGLE_CLIENT_SECRET`: a Google OIDC web-client credential.
-   - `STREAMLIT_AUTH_COOKIE_SECRET`: a separate long random secret.
-   - `STREAMLIT_AUTH_REDIRECT_URI`: `https://<frontend-domain>/oauth2callback`.
-6. Create a Google OAuth client of type **Web application** and add the exact redirect URI to its authorized redirect URIs.
+**Bash**
 
-Open **Settings → Connect WhatsApp**, sign in with the approved Google account, and scan the QR from **WhatsApp → Linked devices → Link a device**. The UI refreshes pairing status automatically. Keep the bridge service and its volume in Railway; do not commit authentication files or secrets.
+```bash
+cd whatsapp-bridge
+npm ci
+API_BASE_URL="https://your-backend.up.railway.app" npm start
+```
+
+**Windows PowerShell**
+
+```powershell
+Set-Location whatsapp-bridge
+npm ci
+$env:API_BASE_URL = "https://your-backend.up.railway.app"
+npm start
+```
+
+Scan the terminal QR using **WhatsApp → Linked devices → Link a device**. The linked-device credentials are saved under `whatsapp-bridge/auth_info/`; keep that directory private and do not commit or share the QR. For local backend development, set `API_BASE_URL=http://localhost:8000` instead.
 
 ## 🤖 Multi-Agent System
 
@@ -171,11 +172,9 @@ PORT=8000
 
 ## 📦 Deployment Notes
 
-Deploy the backend and frontend to Railway, with Neon PostgreSQL configured through the backend's `DATABASE_URL`. Set the frontend's `API_BASE_URL` to the public backend URL.
+Deploy the backend and frontend to Railway, with Neon PostgreSQL configured through the backend's `DATABASE_URL`. Set the frontend's `API_BASE_URL` to the public backend URL and keep its start command as `python start.py`.
 
-The WhatsApp QR flow requires a separate Railway service rooted at `whatsapp-bridge`. Configure its persistent volume and shared `BRIDGE_API_TOKEN`, then configure the frontend OIDC and allowlisted Google email variables as described in [WhatsApp Pairing on Railway](#3-whatsapp-pairing-on-railway). Set the frontend service start command to `python start.py`.
-
-The Settings page displays the QR only after Google sign-in by an approved account. The QR status endpoint is token-protected, and the WhatsApp session credentials must remain on a Railway persistent volume. Incoming webhook messages pass through `is_money_message` before agent processing.
+Run the WhatsApp bridge locally using [Local WhatsApp Pairing](#3-local-whatsapp-pairing). The terminal QR is not sent to the deployed UI or printed in Railway logs. Incoming webhook messages pass through `is_money_message` before agent processing.
 
 ## 👨‍💻 Author
 

@@ -23,8 +23,7 @@ The interface uses a clean, mobile-friendly layout inspired by WhatsApp. Green i
 ### Settings
 - Check the backend connection.
 - Show the active chat thread.
-- Sign in with an approved Google account before showing the WhatsApp pairing QR.
-- Show the Railway bridge status and refresh the QR in-page.
+- Show local terminal instructions for pairing WhatsApp; do not display the QR in the deployed UI.
 - Summarize the frontend, backend, agents, database, and bridge.
 
 ## Interaction States
