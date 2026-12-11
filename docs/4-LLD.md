@@ -1,117 +1,75 @@
-# Low-Level Design (LLD) & Database Schema - WhatsApp Order Book
+# Low-Level Design
 
-## 1. Database Schema
+## Database
 
-### 1.1 `customers` Table
-| Column Name | Type | Constraints | Description |
-|---|---|---|---|
-| `id` | Integer | Primary Key, Auto Increment | Unique Customer ID |
-| `name` | String | Not Null | Customer's name |
-| `phone` | String | Optional | Customer's phone number |
+The application supports SQLite locally and PostgreSQL, including Neon, through `DATABASE_URL`.
 
-### 1.2 `orders` Table
-| Column Name | Type | Constraints | Description |
-|---|---|---|---|
-| `id` | Integer | Primary Key, Auto Increment | Unique Order ID |
-| `customer_id` | Integer | Foreign Key (`customers.id`) | Link to Customer |
-| `raw_text` | String | Optional | Original WhatsApp chat line |
-| `item_name` | String | Not Null | Name of the product |
-| `quantity` | String | Not Null | E.g., "2kg", "1 dozen" |
-| `price` | Float | Not Null | Price of the item |
-| `payment_status` | Enum | 'PAID', 'PENDING' | Status of payment |
-| `created_at` | DateTime | Default UTC Now | Order placement time |
+### customers
+| Column | Type | Notes |
+|---|---|---|
+| id | Integer | Primary key |
+| name | String | Unique customer name |
+| phone | String | Optional WhatsApp phone |
 
----
+### orders
+| Column | Type | Notes |
+|---|---|---|
+| id | Integer | Primary key |
+| customer_id | Integer | Foreign key to customers |
+| raw_text | String | Original message |
+| item_name | String | Item or transaction reason |
+| quantity | String | Quantity or unit |
+| price | Float | Amount in Pakistani rupees |
+| payment_status | Enum | `PAID` or `PENDING` |
+| direction | Enum | `RECEIVABLE` or `PAYABLE` |
+| source | String | `chat`, `manual`, or `whatsapp_live` |
+| created_at | DateTime | UTC creation time |
 
-## 2. API Endpoints (FastAPI)
+### webhook_events
+| Column | Type | Notes |
+|---|---|---|
+| id | Integer | Primary key |
+| sender_name | String | Sender display name |
+| phone | String | Sender phone |
+| from_me | Boolean | Outgoing message flag |
+| raw_text | String | Incoming or outgoing text |
+| status | String | `SAVED`, `IGNORED`, or `ERROR` |
+| summary | String | Agent result |
+| created_at | DateTime | UTC event time |
 
-### 2.1 Post User Query / Chat
-- **URL**: `/api/chat`
-- **Method**: `POST`
-- **Request Body**:
-```json
-{
-  "message": "Ali ne 2kg sugar li 200 ki, payment pending hai",
-  "thread_id": "user_session_123"
-}
-```
-- **Response**:
-```json
-{
-  "response": "Added 2kg Sugar for Ali (Rs. 200) - Status: Pending",
-  "active_agent": "ParsingAgent",
-  "data": {
-    "customer": "Ali",
-    "item": "Sugar",
-    "price": 200,
-    "status": "Pending"
-  }
-}
-```
+## API
 
-### 2.2 Get Orders
-- **URL**: `/api/orders`
-- **Method**: `GET`
-- **Query Params**: `status` (optional: `PAID`, `PENDING`)
-- **Response**:
-```json
-{
-  "orders": [
-    {
-      "id": 1,
-      "customer_name": "Ali",
-      "items": [
-        {
-          "item_name": "Sugar",
-          "quantity": "2kg",
-          "price": 200
-        }
-      ],
-      "total_price": 200,
-      "payment_status": "PENDING",
-      "created_at": "2026-12-09T12:00:00",
-      "raw_text": "Ali ne 2kg sugar li 200 ki"
-    }
-  ],
-  "filter": "all"
-}
-```
+| Method | Endpoint | Purpose |
+|---|---|---|
+| GET | `/health` | Backend health |
+| POST | `/api/chat` | Send a message through LangGraph |
+| GET | `/api/orders` | List orders by status and direction |
+| POST | `/api/orders` | Create a manual entry |
+| PUT | `/api/orders/{order_id}/status` | Set `PAID` or `PENDING` |
+| DELETE | `/api/orders/{order_id}` | Delete an entry |
+| GET | `/api/stats` | Dashboard totals |
+| GET or POST | `/api/webhook/whatsapp` | Webhook verification or WhatsApp bridge events |
+| GET | `/api/webhook/events` | Recent WhatsApp event feed |
 
-### 2.3 Create Order / Update Status / Delete / Stats
-- `POST /api/orders`: Create a new order manually.
-- `PUT /api/orders/{order_id}/pay`: Mark an order as `PAID`.
-- `PUT /api/orders/{order_id}/status`: Toggle payment status (`PAID` / `PENDING`).
-- `DELETE /api/orders/{order_id}`: Delete an order.
-- `GET /api/stats`: Return today's sales, total pending receivables, unpaid customer count, total orders, and paid today.
-- `GET /health`: Health check endpoint.
+## LangGraph State
 
----
+The workflow uses `AgentState` with chat messages, `next_agent`, parsed order data, pending confirmation data, active agent, agent trace, WhatsApp sender fields, source, phone, and auto-save mode.
 
-## 3. LangGraph Agent States & Tools
+`MemorySaver` uses the request `thread_id` or the WhatsApp phone-derived thread ID.
 
-### 3.1 LangGraph State Definition
-```python
-class AgentState(TypedDict):
-    messages: Annotated[List[BaseMessage], add_messages]
-    next_agent: str
-    order_data: Optional[Dict[str, Any]]
-    pending_order: Optional[Dict[str, Any]]
-    active_agent: str
-    auto_save: bool
-    agent_trace: List[str]
-    needs_confirmation: bool
-    sender_name: Optional[str]
-    from_me: Optional[bool]
-    source: Optional[str]
-    phone: Optional[str]
-```
+## Tools
 
-### 3.2 Tools Definition
-1. `is_money_message(text: str)`: Pre-processing heuristic classifier that checks if an incoming WhatsApp message is a financial transaction before passing to LLM/agents.
-2. `parse_roman_urdu_order(text: str)`: LLM/regex tool to output structured order JSON.
-3. `add_order_to_db(customer_name: str, items: list, payment_status: str, raw_text: str, phone: str)`: Saves parsed order to SQLite/PostgreSQL with customer phone mapping.
-4. `get_unpaid_orders(customer_name: str = None)`: Queries the DB for unpaid amounts.
-5. `get_customer_balance(customer_name: str)`: Returns how much a named customer owes.
-6. `get_sales_summary()`: Returns today's sales, pending receivables, and unpaid customer count.
-7. `mark_order_paid(order_id: int)` / `mark_order_pending(order_id: int)`: Toggles order payment status.
-8. `get_all_orders()`: Retrieves all orders for listing.
+- `parse_message_structured`: Parses text with an configured LLM or regex fallback.
+- `is_money_message`: Filters casual or non-financial WhatsApp messages.
+- `save_order`: Creates customer and order rows.
+- `get_unpaid_orders`: Lists pending entries and receivable/payable totals.
+- `get_customer_balance`: Gets a named customer's pending balance.
+- `get_sales_summary`: Returns sales and pending totals.
+- `mark_order_paid` and `mark_order_pending`: Change payment status.
+- `set_order_status`: Shared status update implementation.
+- `delete_order`: Removes an entry.
+- `get_all_orders`: Lists every entry.
+
+## WhatsApp Bridge
+
+`whatsapp-bridge/index.js` uses Baileys to link a local WhatsApp session. It forwards financial messages and live events to `API_BASE_URL/api/webhook/whatsapp`. Auth files remain under `whatsapp-bridge/auth_info/` and are ignored by Git.

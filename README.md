@@ -30,8 +30,8 @@ A full-stack AI application that transforms messy WhatsApp chat exports (Roman U
 ├── backend/
 │   ├── main.py            # FastAPI Server
 │   ├── agents.py          # LangGraph Supervisor & Sub-Agents
-│   ├── tools.py           # Agent Tools (DB, Parsing)
-│   ├── llm.py             # LLM Provider Loader (Anthropic / OpenAI)
+│   ├── tools.py           # Agent tools and database operations
+│   ├── llm.py             # Gemini, Groq, Anthropic, or OpenAI loader
 │   ├── database.py        # SQLAlchemy Models & Queries
 │   ├── schemas.py         # Pydantic Schemas
 │   └── requirements.txt
@@ -45,7 +45,10 @@ A full-stack AI application that transforms messy WhatsApp chat exports (Roman U
 │   │   ├── dashboard.py   # KPIs, ECharts, Order Cards & Table
 │   │   └── settings.py    # API Health, WhatsApp linking & Thread Memory
 │   └── requirements.txt
-├── .env.example           # Environment Variables Template
+├── whatsapp-bridge/
+│   ├── index.js           # Local Baileys WhatsApp bridge
+│   └── package.json
+├── .env.example           # Environment variables template
 └── README.md
 ```
 
@@ -61,7 +64,7 @@ A full-stack AI application that transforms messy WhatsApp chat exports (Roman U
 cd backend
 pip install -r requirements.txt
 cp ../.env.example .env
-# Edit .env and add your ANTHROPIC_API_KEY or OPENAI_API_KEY
+# Edit .env and add a provider key, or leave keys unset for regex fallback
 python main.py
 ```
 Backend runs on `http://localhost:8000` - API docs at `http://localhost:8000/docs`
@@ -138,7 +141,7 @@ All required documents are in the `docs/` folder:
 
 | Rubric Criteria | Implementation |
 |-----------------|----------------|
-| LangGraph Supervisor & Sub-Agents (35%) | `backend/agents.py` - 4 agents with routing |
+| LangGraph Supervisor & Sub-Agents (35%) | `backend/agents.py` - Supervisor plus 3 specialist agents |
 | FastAPI Backend & State/Memory (25%) | `backend/main.py` - REST API + LangGraph checkpointer |
 | Frontend UI & Integration (20%) | `frontend/app.py` - Streamlit with agent indicators |
 | GitHub Repo, Docs & Video (20%) | This repo + `docs/` folder |
@@ -147,19 +150,18 @@ All required documents are in the `docs/` folder:
 
 Copy `.env.example` to `.env` and configure:
 ```env
-ANTHROPIC_API_KEY=your_key_here
-# OR
-OPENAI_API_KEY=your_key_here
+GEMINI_API_KEY=your_key_here
+# Or use GROQ_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY
 DATABASE_URL=sqlite:///./sql_app.db
 PORT=8000
 ```
 
 ## 📦 Deployment Notes & Free Demo Setup
 
-For free cloud deployment (Render + Neon Postgres + Streamlit Cloud):
-1. **Database**: Use a free PostgreSQL instance (e.g., [Neon](https://neon.tech) or Supabase). Set `DATABASE_URL` in your backend environment variables (supports standard `postgres://` or `postgresql://` connection strings).
-2. **Backend (FastAPI)**: Deploy to Render or Railway. Set build command `pip install -r requirements.txt` and start command `python main.py`.
-3. **Frontend (Streamlit)**: Deploy to Streamlit Community Cloud. Add your deployed backend URL in Streamlit Cloud secrets (`API_BASE_URL = "https://your-backend.onrender.com"`).
+For free cloud deployment (Railway, Neon Postgres, and Streamlit):
+1. **Database**: Use Neon PostgreSQL and set `DATABASE_URL` in the backend environment.
+2. **Backend (FastAPI)**: Deploy the backend to Railway. Set the build command to `pip install -r requirements.txt` and the start command to `python main.py`.
+3. **Frontend (Streamlit)**: Deploy the frontend and set `API_BASE_URL` to the public Railway backend URL.
 4. **WhatsApp Bridge**: Run locally (`cd whatsapp-bridge && npm start`) and point it to your deployed backend. Scan the QR code.
    - *Note on Baileys sessions*: If you get a `MessageCounterError` during session sync, clear local auth state with `rm -rf auth_info` and restart.
 5. **Privacy & Security**: Incoming webhook messages pass through an early financial classifier (`is_money_message`), dropping casual or private chats to protect sensitive user data. Customer phone numbers are automatically linked to orders.

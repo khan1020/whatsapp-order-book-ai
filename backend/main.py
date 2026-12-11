@@ -137,13 +137,11 @@ async def whatsapp_webhook(payload: WhatsAppWebhookPayload):
     if not text_body:
         return {"status": "ignored", "reason": "empty message"}
 
-    # NEW: Robust money classifier
     if not is_money_message.invoke(text_body):
         return {"status": "ignored", "reason": "non-financial message"}
 
     try:
         config = {"configurable": {"thread_id": f"wa_{payload.phone}"}}
-        # Inject phone into the initial state
         state = {
             "messages": [HumanMessage(content=text_body)],
             "auto_save": True,
@@ -152,7 +150,7 @@ async def whatsapp_webhook(payload: WhatsAppWebhookPayload):
             "sender_name": sender,
             "from_me": payload.from_me,
             "source": "whatsapp_live",
-            "phone": payload.phone,  # Added phone
+            "phone": payload.phone,
         }
         result = langgraph_app.invoke(state, config=config)
         reply = _last_assistant_text(result.get("messages", []))
@@ -240,19 +238,6 @@ async def create_order(payload: OrderCreate):
         if message.startswith("Error"):
             raise HTTPException(status_code=400, detail=message)
         return {"message": message}
-    except HTTPException:
-        raise
-    except Exception as exc:
-        raise HTTPException(status_code=500, detail=str(exc)) from exc
-
-
-@api.put("/api/orders/{order_id}/pay")
-async def mark_paid(order_id: int):
-    try:
-        result = set_order_status(order_id, "PAID")
-        if "not found" in result:
-            raise HTTPException(status_code=404, detail=result)
-        return {"message": result}
     except HTTPException:
         raise
     except Exception as exc:

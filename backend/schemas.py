@@ -78,10 +78,6 @@ class StatsResponse(BaseModel):
     paid_today: float
 
 
-class MarkPaidRequest(BaseModel):
-    order_id: int
-
-
 class StatusUpdate(BaseModel):
     payment_status: PaymentStatus
 

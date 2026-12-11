@@ -78,5 +78,7 @@ with st.container(border=True):
   - `AccountingAgent` — Saves orders, lists pending/all orders, toggles payment status
   - `InquiryAgent` — Answers customer balances and daily sales summaries
 - **Database:** SQLite via SQLAlchemy (`backend/sql_app.db`)
+- **Cloud database:** Neon PostgreSQL through `DATABASE_URL`
+- **WhatsApp bridge:** Local Node.js and Baileys service (`whatsapp-bridge/`)
 """
     )

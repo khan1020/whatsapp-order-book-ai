@@ -1,4 +1,3 @@
-import json
 import re
 from typing import Any, Dict, List, Optional
 
@@ -13,7 +12,6 @@ from database import (
     PaymentStatus,
     SessionLocal,
     fetch_stats,
-    order_to_dict,
 )
 
 STOPWORDS = {
@@ -363,12 +361,6 @@ def is_money_message(text: str) -> bool:
     return False
 
 @tool
-def parse_roman_urdu_order(text: str) -> str:
-    """Parse Roman Urdu / mixed WhatsApp text into structured order or udhari JSON."""
-    return json.dumps(parse_message_structured(text))
-
-
-@tool
 def save_order(
     customer_name: str,
     items: List[Dict[str, Any]],
@@ -428,10 +420,6 @@ def save_order(
         return f"Error saving order: {exc}"
     finally:
         db.close()
-
-
-
-
 
 
 @tool
@@ -570,9 +558,3 @@ def get_all_orders() -> str:
         return "\n".join(lines)
     finally:
         db.close()
-
-
-def list_orders_structured(status: Optional[str] = None, direction: Optional[str] = None) -> list[dict]:
-    from database import fetch_orders
-
-    return fetch_orders(status, direction)

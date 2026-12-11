@@ -1,38 +1,39 @@
-# UI/UX Brief - WhatsApp Order Book
+# UI/UX Brief
 
-## 1. Design Philosophy
-The design should be **Mobile-First** and **Business-Centric**. Shop owners are busy; they need big buttons, clear text, and high-contrast indicators for payment status.
+## Design
 
-## 2. Color Palette
-- **Primary**: #25D366 (WhatsApp Green) - Evokes familiarity.
-- **Secondary**: #128C7E (Dark Teal)
-- **Warning**: #FF3B30 (Red) - For pending payments.
-- **Success**: #34C759 (Green) - For paid orders.
-- **Background**: #F0F2F5 (Light Gray) - Clean and professional.
+The interface uses a clean, mobile-friendly layout inspired by WhatsApp. Green indicates readiness or payment, red or orange indicates pending balances, and clear text and badges make financial states easy to scan.
 
-## 3. Key Screens
+## Pages
 
-### 3.1 Chat & Upload Interface
-- A clean messaging UI.
-- Floating Action Button (FAB) to "Upload Chat Log" or "Paste Text".
-- Real-time "Agent Status" pill (e.g., "🤖 Supervisor routing...", "🔍 Parser extracting...").
+### Chat
+- Paste one order or ask a business question.
+- Show Supervisor and specialist-agent routing.
+- Ask for confirmation before saving a chat message.
+- Support batch imports for one order per line.
 
-### 3.2 Order Dashboard (Mobile View)
-- Vertical cards instead of a wide table.
-- Each card shows: Customer Name, Total Amount, Date.
-- **Toggle Switch**: A simple switch to flip between "Pending" and "Paid".
+### Dashboard
+- Show receivables, payables, today's totals, and unpaid contacts.
+- Switch between card and table views.
+- Filter by payment status and direction.
+- Toggle an entry between paid and pending.
+- Refresh live WhatsApp events every five seconds.
+- Add entries manually.
 
-### 3.3 Summary View (KPIs)
-- Top bar showing:
-    - Total Sales (Today)
-    - Total Pending (Receivables)
-    - Count of Unpaid Customers
+### Settings
+- Check the backend connection.
+- Show the active chat thread.
+- Explain local WhatsApp bridge setup.
+- Open the local QR pairing page at `http://127.0.0.1:3001`.
+- Summarize the frontend, backend, agents, database, and bridge.
 
-## 4. User Interaction (UX)
-- **Quick Paste**: A "Clear & Paste" button to quickly reset the input field.
-- **Confirmation Loop**: After parsing, the agent asks: *"I found an order for Ahmad (Rs. 500). Save it?"* with [Yes] / [No] buttons.
-- **Natural Language Search**: A search bar where users can type "How much does Ahmad owe?" instead of using complex filters.
+## Interaction States
 
-## 5. Typography
-- **Font**: Inter or System Default (Sans Serif).
-- **Hierarchy**: Bold labels for Customer Names; Large font for Currency amounts.
+- `Ready` or `Waiting to save` in the sidebar.
+- `API online` or `API offline` in the sidebar.
+- Success, warning, and error feedback after mutations.
+- Confirm or cancel before an extracted entry is saved.
+
+## Accessibility
+
+Use visible labels, keyboard-friendly form controls, strong status colors with text labels, and concise helper text. Streamlit badges and icons supplement text rather than replacing it.
