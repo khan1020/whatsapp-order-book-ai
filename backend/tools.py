@@ -1,4 +1,3 @@
-import json
 import re
 from typing import Any, Dict, List, Optional
 
@@ -13,7 +12,6 @@ from database import (
     PaymentStatus,
     SessionLocal,
     fetch_stats,
-    order_to_dict,
 )
 
 STOPWORDS = {
@@ -145,6 +143,11 @@ TRANSACTION_HINTS = {
     "packet",
     "order",
 }
+
+ROMAN_URDU_AMOUNT_ACTION = re.compile(
+    r"\b(?:\d+(?:,\d{3})*(?:\.\d+)?\s*(?:de|do|dedo|den|dena|bhej|bhejo|bheja|diya|diye)"
+    r"|(?:de|do|dedo|den|dena|bhej|bhejo|bheja|diya|diye)\s*\d+(?:,\d{3})*(?:\.\d+)?)\b"
+)
 
 
 class ParsedItem(BaseModel):
@@ -347,25 +350,20 @@ def is_money_message(text: str) -> bool:
     """Return True if the message looks like a financial transaction.
 
     Heuristic:
-    * Contains any of the TRANSACTION_HINTS defined in agents.py
-    * OR contains a currency symbol/keyword (rs, rupees, pkr, ₹) followed by a number
-    * OR contains a number together with a unit word (kg, pcs, etc.) and a money hint
+    * Contains a currency symbol/keyword and a number
+    * OR pairs a number with a common Roman Urdu transfer verb (e.g. "500 de")
     """
     lowered = text.lower()
-    # quick check for money keywords
-    if any(hint in lowered for hint in (
-        "rs", "rupee", "rupees", "pkr", "₹", "paid", "pending", "udhar", "udhari",
-        "load", "easyload", "easy load"
-    )):
-        # ensure there's a number present
-        if re.search(r"\d+", lowered):
-            return True
-    return False
+    if not re.search(r"\d+", lowered):
+        return False
 
-@tool
-def parse_roman_urdu_order(text: str) -> str:
-    """Parse Roman Urdu / mixed WhatsApp text into structured order or udhari JSON."""
-    return json.dumps(parse_message_structured(text))
+    has_money_hint = "₹" in lowered or bool(
+        re.search(
+            r"\b(?:rs|rupees?|pkr|paid|pending|udhar(?:i)?|payment|balance|easy\s*load|load)\b",
+            lowered,
+        )
+    )
+    return has_money_hint or bool(ROMAN_URDU_AMOUNT_ACTION.search(lowered))
 
 
 @tool
@@ -428,10 +426,6 @@ def save_order(
         return f"Error saving order: {exc}"
     finally:
         db.close()
-
-
-
-
 
 
 @tool
@@ -570,9 +564,3 @@ def get_all_orders() -> str:
         return "\n".join(lines)
     finally:
         db.close()
-
-
-def list_orders_structured(status: Optional[str] = None, direction: Optional[str] = None) -> list[dict]:
-    from database import fetch_orders
-
-    return fetch_orders(status, direction)

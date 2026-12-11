@@ -27,3 +27,4 @@ whatsapp-bridge/node_modules/
 
 # Streamlit
 .streamlit/secrets.toml
+frontend/.streamlit/secrets.toml

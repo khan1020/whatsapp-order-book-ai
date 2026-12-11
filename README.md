@@ -30,13 +30,14 @@ A full-stack AI application that transforms messy WhatsApp chat exports (Roman U
 ├── backend/
 │   ├── main.py            # FastAPI Server
 │   ├── agents.py          # LangGraph Supervisor & Sub-Agents
-│   ├── tools.py           # Agent Tools (DB, Parsing)
-│   ├── llm.py             # LLM Provider Loader (Anthropic / OpenAI)
+│   ├── tools.py           # Agent tools and database operations
+│   ├── llm.py             # Gemini, Groq, Anthropic, or OpenAI loader
 │   ├── database.py        # SQLAlchemy Models & Queries
 │   ├── schemas.py         # Pydantic Schemas
 │   └── requirements.txt
 ├── frontend/
 │   ├── app.py             # Streamlit Entrypoint & Navigation
+│   ├── start.py           # Railway startup and OIDC config
 │   ├── api_client.py      # FastAPI HTTP Client
 │   ├── .streamlit/
 │   │   └── config.toml    # Light/Dark WhatsApp Theme
@@ -45,7 +46,10 @@ A full-stack AI application that transforms messy WhatsApp chat exports (Roman U
 │   │   ├── dashboard.py   # KPIs, ECharts, Order Cards & Table
 │   │   └── settings.py    # API Health, WhatsApp linking & Thread Memory
 │   └── requirements.txt
-├── .env.example           # Environment Variables Template
+├── whatsapp-bridge/
+│   ├── index.js           # Railway Baileys bridge and protected QR status API
+│   └── package.json
+├── .env.example           # Environment variables template
 └── README.md
 ```
 
@@ -61,7 +65,7 @@ A full-stack AI application that transforms messy WhatsApp chat exports (Roman U
 cd backend
 pip install -r requirements.txt
 cp ../.env.example .env
-# Edit .env and add your ANTHROPIC_API_KEY or OPENAI_API_KEY
+# Edit .env and add a provider key, or leave keys unset for regex fallback
 python main.py
 ```
 Backend runs on `http://localhost:8000` - API docs at `http://localhost:8000/docs`
@@ -74,15 +78,28 @@ streamlit run app.py
 ```
 Frontend runs on `http://localhost:8501`
 
-### 3. Real-Time WhatsApp Bridge (Free, via Baileys)
+### 3. Local WhatsApp Pairing
+
+The deployed Settings page does not display a pairing QR. Run the bridge on your computer so the QR appears only in your terminal. From the repository root, set `API_BASE_URL` to your backend's public URL:
+
+**Bash**
+
 ```bash
 cd whatsapp-bridge
-npm install
+npm ci
+API_BASE_URL="https://your-backend.up.railway.app" npm start
+```
+
+**Windows PowerShell**
+
+```powershell
+Set-Location whatsapp-bridge
+npm ci
+$env:API_BASE_URL = "https://your-backend.up.railway.app"
 npm start
 ```
-In the Streamlit app, open **Settings → Connect WhatsApp → Open local QR pairing page**. On your phone, open **WhatsApp → Linked devices → Link a device** and scan the QR code. The local pairing page is served only on the computer running the bridge at `http://127.0.0.1:3001`; the QR is not exposed through the public backend. You can also scan the QR shown in the bridge terminal.
 
-Keep the bridge process running after linking. Incoming and outgoing messages are forwarded to `http://localhost:8000/api/webhook/whatsapp`, parsed by LangGraph, and saved to the database. If the backend is hosted remotely, set `API_BASE_URL` for the bridge to that backend's HTTPS URL before running `npm start` (in PowerShell: `$env:API_BASE_URL = "https://your-backend.example.com"`).
+Scan the terminal QR using **WhatsApp → Linked devices → Link a device**. The linked-device credentials are saved under `whatsapp-bridge/auth_info/`; keep that directory private and do not commit or share the QR. For local backend development, set `API_BASE_URL=http://localhost:8000` instead.
 
 ## 🤖 Multi-Agent System
 
@@ -138,7 +155,7 @@ All required documents are in the `docs/` folder:
 
 | Rubric Criteria | Implementation |
 |-----------------|----------------|
-| LangGraph Supervisor & Sub-Agents (35%) | `backend/agents.py` - 4 agents with routing |
+| LangGraph Supervisor & Sub-Agents (35%) | `backend/agents.py` - Supervisor plus 3 specialist agents |
 | FastAPI Backend & State/Memory (25%) | `backend/main.py` - REST API + LangGraph checkpointer |
 | Frontend UI & Integration (20%) | `frontend/app.py` - Streamlit with agent indicators |
 | GitHub Repo, Docs & Video (20%) | This repo + `docs/` folder |
@@ -147,22 +164,17 @@ All required documents are in the `docs/` folder:
 
 Copy `.env.example` to `.env` and configure:
 ```env
-ANTHROPIC_API_KEY=your_key_here
-# OR
-OPENAI_API_KEY=your_key_here
+GEMINI_API_KEY=your_key_here
+# Or use GROQ_API_KEY, ANTHROPIC_API_KEY, or OPENAI_API_KEY
 DATABASE_URL=sqlite:///./sql_app.db
 PORT=8000
 ```
 
-## 📦 Deployment Notes & Free Demo Setup
+## 📦 Deployment Notes
 
-For free cloud deployment (Render + Neon Postgres + Streamlit Cloud):
-1. **Database**: Use a free PostgreSQL instance (e.g., [Neon](https://neon.tech) or Supabase). Set `DATABASE_URL` in your backend environment variables (supports standard `postgres://` or `postgresql://` connection strings).
-2. **Backend (FastAPI)**: Deploy to Render or Railway. Set build command `pip install -r requirements.txt` and start command `python main.py`.
-3. **Frontend (Streamlit)**: Deploy to Streamlit Community Cloud. Add your deployed backend URL in Streamlit Cloud secrets (`API_BASE_URL = "https://your-backend.onrender.com"`).
-4. **WhatsApp Bridge**: Run locally (`cd whatsapp-bridge && npm start`) and point it to your deployed backend. Scan the QR code.
-   - *Note on Baileys sessions*: If you get a `MessageCounterError` during session sync, clear local auth state with `rm -rf auth_info` and restart.
-5. **Privacy & Security**: Incoming webhook messages pass through an early financial classifier (`is_money_message`), dropping casual or private chats to protect sensitive user data. Customer phone numbers are automatically linked to orders.
+Deploy the backend and frontend to Railway, with Neon PostgreSQL configured through the backend's `DATABASE_URL`. Set the frontend's `API_BASE_URL` to the public backend URL and keep its start command as `python start.py`.
+
+Run the WhatsApp bridge locally using [Local WhatsApp Pairing](#3-local-whatsapp-pairing). The terminal QR is not sent to the deployed UI or printed in Railway logs. Incoming webhook messages pass through `is_money_message` before agent processing.
 
 ## 👨‍💻 Author
 

@@ -111,14 +111,6 @@ def init_db():
                 conn.execute(text("ALTER TABLE orders ADD COLUMN source VARCHAR(32) DEFAULT 'chat'"))
 
 
-def get_db():
-    db = SessionLocal()
-    try:
-        yield db
-    finally:
-        db.close()
-
-
 def order_to_dict(order: Order) -> dict:
     direction_val = (
         order.direction.value
