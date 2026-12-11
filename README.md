@@ -85,6 +85,8 @@ npm start
 ```
 In the Streamlit app, open **Settings → Connect WhatsApp → Open local QR pairing page**. On your phone, open **WhatsApp → Linked devices → Link a device** and scan the QR code. The local pairing page is served only on the computer running the bridge at `http://127.0.0.1:3001`; the QR is not exposed through the public backend. You can also scan the QR shown in the bridge terminal.
 
+The Settings page embeds this local pairing page in the UI. Set `BRIDGE_UI_URL` in frontend environment variables or Streamlit secrets if the bridge runs on a custom host or port.
+
 Keep the bridge process running after linking. Incoming and outgoing messages are forwarded to `http://localhost:8000/api/webhook/whatsapp`, parsed by LangGraph, and saved to the database. If the backend is hosted remotely, set `API_BASE_URL` for the bridge to that backend's HTTPS URL before running `npm start` (in PowerShell: `$env:API_BASE_URL = "https://your-backend.example.com"`).
 
 ## 🤖 Multi-Agent System

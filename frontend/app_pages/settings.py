@@ -1,10 +1,17 @@
+import os
 from datetime import datetime
 
 import streamlit as st
 
 from api_client import API_BASE_URL, health
 
-BRIDGE_PAIRING_URL = "http://127.0.0.1:3001/"
+try:
+    BRIDGE_PAIRING_URL = str(st.secrets["BRIDGE_UI_URL"]).strip().rstrip("/")
+except Exception:
+    BRIDGE_PAIRING_URL = os.getenv("BRIDGE_UI_URL", "http://127.0.0.1:3001").strip().rstrip("/")
+
+if not BRIDGE_PAIRING_URL.startswith(("http://", "https://")):
+    BRIDGE_PAIRING_URL = f"http://{BRIDGE_PAIRING_URL}"
 
 st.title("Settings", icon=":material/settings:")
 st.caption("Backend connection, conversation memory, and multi-agent architecture.")
@@ -32,9 +39,14 @@ with st.container(border=True):
     )
     st.link_button(
         "Open local QR pairing page",
-        BRIDGE_PAIRING_URL,
+        f"{BRIDGE_PAIRING_URL}/",
         type="primary",
         width="stretch",
+    )
+    st.iframe(
+        f"{BRIDGE_PAIRING_URL}/",
+        height=520,
+        alt="WhatsApp QR pairing page with connection status",
     )
     st.caption(
         "If the page is unavailable, first run `npm start` in `whatsapp-bridge`. "
