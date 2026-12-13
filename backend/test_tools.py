@@ -326,6 +326,24 @@ class LedgerSummaryTests(unittest.TestCase):
             from_me=False,
         )
 
+    def test_chat_greeting_does_not_require_private_model(self):
+        with patch(
+            "tools.parse_transaction_message",
+            side_effect=PrivateModelError("private model unavailable"),
+        ):
+            parsed = parse_message_structured("hi", source="chat")
+
+        self.assertFalse(parsed["is_transaction"])
+        self.assertIn("greeting", parsed["clarification"].lower())
+
+    def test_live_whatsapp_still_requires_private_model(self):
+        with patch(
+            "tools.parse_transaction_message",
+            side_effect=PrivateModelError("private model unavailable"),
+        ):
+            with self.assertRaises(PrivateModelError):
+                parse_message_structured("500 dedo", source="whatsapp_live")
+
     def test_save_order_renames_numeric_customer_for_same_phone(self):
         with self.session_factory() as db:
             db.add(Customer(name="447700900126", phone="447700900126"))

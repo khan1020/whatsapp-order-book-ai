@@ -400,6 +400,7 @@ def parsing_agent(state: AgentState) -> dict:
         user_text,
         sender_name=state.get("sender_name"),
         from_me=state.get("from_me"),
+        source=state.get("source") or "chat",
     )
 
     if not parsed.get("is_transaction", True):

@@ -4,6 +4,7 @@ from typing import Any, Dict, List, Optional
 from langchain_core.tools import tool
 from sqlalchemy import func
 from sqlalchemy.orm import joinedload
+from pydantic import BaseModel, Field
 
 from database import (
     Customer,
@@ -16,15 +17,43 @@ from database import (
 from private_message_ai import (
     classify_message_intent,
     parse_transaction_message,
+    PrivateModelError,
 )
+
+
+class ChatParsedItem(BaseModel):
+    item_name: str
+    quantity: str
+    price: float
+
+
+class ChatParsedMessage(BaseModel):
+    customer_name: str
+    items: List[ChatParsedItem]
+    payment_status: str = "PENDING"
+    direction: Optional[str] = None
+    is_transaction: bool = True
+    confidence: float = Field(default=0.5, ge=0, le=1)
+    clarification: Optional[str] = None
 
 
 def parse_message_structured(
     text: str,
     sender_name: Optional[str] = None,
     from_me: Optional[bool] = None,
+    source: str = "chat",
 ) -> dict:
-    parsed = parse_transaction_message(text, sender_name=sender_name, from_me=from_me)
+    if source == "whatsapp_live":
+        parsed = parse_transaction_message(text, sender_name=sender_name, from_me=from_me)
+    else:
+        try:
+            parsed = parse_transaction_message(text, sender_name=sender_name, from_me=from_me)
+        except PrivateModelError:
+            parsed = _parse_chat_with_optional_llm_or_fallback(
+                text,
+                sender_name=sender_name,
+                from_me=from_me,
+            )
     if sender_name and not _is_phone_like_name(sender_name):
         parsed["customer_name"] = sender_name.strip()
     return parsed
@@ -32,6 +61,92 @@ def parse_message_structured(
 
 def _is_phone_like_name(name: str) -> bool:
     return bool(re.fullmatch(r"[\d+\s().-]+", name.strip()))
+
+
+def _parse_chat_with_optional_llm_or_fallback(
+    text: str,
+    sender_name: Optional[str] = None,
+    from_me: Optional[bool] = None,
+) -> dict:
+    lowered = text.lower().strip()
+    greetings = {
+        "hi",
+        "hello",
+        "hey",
+        "salam",
+        "assalam o alaikum",
+        "kya haal hai",
+        "how are you",
+    }
+    if lowered in greetings:
+        return {
+            "customer_name": sender_name or "Unknown",
+            "items": [],
+            "payment_status": "PENDING",
+            "direction": None,
+            "is_transaction": False,
+            "confidence": 0.9,
+            "clarification": "This is a greeting, not an order or money transaction.",
+        }
+
+    try:
+        from llm import get_llm, has_llm_key
+
+        if has_llm_key():
+            parsed = get_llm().with_structured_output(ChatParsedMessage).invoke(
+                [
+                    {
+                        "role": "system",
+                        "content": (
+                            "Extract one order or money-owed transaction. Use RECEIVABLE "
+                            "when the contact owes the shop owner and PAYABLE when the "
+                            "shop owner owes the contact. Set is_transaction=false for "
+                            "casual conversation with no amount or transaction."
+                        ),
+                    },
+                    {"role": "user", "content": text},
+                ]
+            )
+            return parsed.model_dump()
+    except Exception:
+        pass
+
+    numbers = [float(value) for value in re.findall(r"\d+(?:,\d{3})*(?:\.\d+)?", lowered)]
+    if not numbers:
+        return {
+            "customer_name": sender_name or "Unknown",
+            "items": [],
+            "payment_status": "PENDING",
+            "direction": None,
+            "is_transaction": False,
+            "confidence": 0.7,
+            "clarification": "Not an order or money transaction.",
+        }
+
+    amount = numbers[-1]
+    quantity_match = re.search(
+        r"(\d+(?:\.\d+)?)\s*(kg|kilo|kilos|gm|gram|grams|liter|liters|litre|litres|pc|pcs|piece|pieces|packet|packets)",
+        lowered,
+    )
+    quantity = (
+        f"{quantity_match.group(1)} {quantity_match.group(2)}"
+        if quantity_match
+        else "1 pc"
+    )
+    item_name = "Easy Load" if "easy load" in lowered or "easyload" in lowered else "Udhari" if "udhar" in lowered else "Item"
+    direction = "PAYABLE" if any(
+        phrase in lowered
+        for phrase in ("i owe", "mujhe dena", "dena hai", "you give me")
+    ) else "RECEIVABLE"
+    return {
+        "customer_name": sender_name or "Unknown",
+        "items": [{"item_name": item_name, "quantity": quantity, "price": amount}],
+        "payment_status": "PENDING",
+        "direction": direction,
+        "is_transaction": True,
+        "confidence": 0.6,
+        "clarification": None if sender_name else "Please confirm the customer name.",
+    }
 
 
 @tool
