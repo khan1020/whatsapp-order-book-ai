@@ -8,7 +8,7 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import PlainTextResponse
 from langchain_core.messages import AIMessage, HumanMessage
 
-from agents import app as langgraph_app
+from agents import app as langgraph_app, whatsapp_app as whatsapp_langgraph_app
 from database import (
     fetch_orders,
     fetch_stats,
@@ -16,6 +16,7 @@ from database import (
     init_db,
     record_webhook_event,
 )
+from private_message_ai import PrivateModelError
 from schemas import (
     AgentType,
     ChatRequest,
@@ -30,6 +31,7 @@ from schemas import (
     WhatsAppBridgeStatus,
 )
 from tools import delete_order, save_order, set_order_status, is_money_message
+from llm import get_chat_provider_name
 
 load_dotenv()
 init_db()
@@ -79,7 +81,13 @@ def root():
 
 @api.get("/health")
 def health():
-    return {"status": "ok"}
+    private_model_base = (os.getenv("PRIVATE_LLM_BASE_URL") or "").strip()
+    return {
+        "status": "ok",
+        "chat_provider": get_chat_provider_name(),
+        "private_classifier": "configured" if private_model_base else "not configured",
+        "private_model": os.getenv("PRIVATE_LLM_MODEL", "qwen2.5:3b"),
+    }
 
 
 @api.post("/api/chat", response_model=ChatResponse)
@@ -138,11 +146,18 @@ async def whatsapp_webhook(payload: WhatsAppWebhookPayload):
     if not text_body:
         return {"status": "ignored", "reason": "empty message"}
 
-    if not is_money_message.invoke(text_body):
+    try:
+        is_financial = is_money_message.invoke(text_body)
+    except PrivateModelError as exc:
+        raise HTTPException(
+            status_code=503,
+            detail="Private message classifier is unavailable; this message was not processed.",
+        ) from exc
+
+    if not is_financial:
         return {"status": "ignored", "reason": "non-financial message"}
 
     try:
-        config = {"configurable": {"thread_id": f"wa_{payload.phone}"}}
         state = {
             "messages": [HumanMessage(content=text_body)],
             "auto_save": True,
@@ -153,7 +168,7 @@ async def whatsapp_webhook(payload: WhatsAppWebhookPayload):
             "source": "whatsapp_live",
             "phone": payload.phone,
         }
-        result = langgraph_app.invoke(state, config=config)
+        result = whatsapp_langgraph_app.invoke(state)
         reply = _last_assistant_text(result.get("messages", []))
         order_data = result.get("order_data") or {}
         saved = bool(
@@ -166,7 +181,7 @@ async def whatsapp_webhook(payload: WhatsAppWebhookPayload):
             sender_name=sender,
             phone=payload.phone,
             from_me=payload.from_me,
-            raw_text=text_body,
+            raw_text="",
             status=event_status,
             summary=reply,
         )
@@ -181,7 +196,7 @@ async def whatsapp_webhook(payload: WhatsAppWebhookPayload):
             sender_name=sender,
             phone=payload.phone,
             from_me=payload.from_me,
-            raw_text=text_body,
+            raw_text="",
             status="ERROR",
             summary=str(exc),
         )

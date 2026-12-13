@@ -5,12 +5,13 @@ The **WhatsApp Order Book** is a full-stack AI application designed to help smal
 
 ## 2. Technical Stack
 - **AI Framework**: LangGraph (Supervisor-Subagent architecture)
-- **Language Models**: Claude 3.5 Sonnet / GPT-4o (via LangChain)
+- **WhatsApp LLM**: Self-hosted Ollama service on Railway using `qwen2.5:3b` by default; live WhatsApp text is not sent to provider-hosted LLMs.
+- **Other Chat LLMs**: Optional Gemini, Groq, Anthropic, OpenAI, or OpenRouter for non-live-WhatsApp chat workflows.
 - **Backend API**: FastAPI (Python)
 - **Frontend**: Streamlit (Python) with custom theming and multipage navigation
 - **Database**: SQLite or PostgreSQL (for order and payment tracking)
 - **State Management**: LangGraph Checkpointer (for conversation memory)
-- **Deployment**: Local development (expandable to Vercel/Render)
+- **Deployment**: Railway backend, frontend, and private model service; local Baileys bridge
 
 ## 3. Core System Components
 
@@ -21,10 +22,11 @@ The **WhatsApp Order Book** is a full-stack AI application designed to help smal
 - **Inquiry Agent**: Answers natural language questions about the business state (e.g., "How much does Ahmad owe?").
 
 ### 3.2 Security & Privacy Layer (Pre-Processing)
-- **Financial Message Classifier**: A dedicated pre-processing gate (`is_money_message`) evaluates incoming WhatsApp webhook messages. Only messages containing transaction indicators (currency terms, amounts, order keywords) are processed by the LLM/Agent pipeline. Casual chats, memes, and non-financial private messages are dropped early (`status: ignored`), preventing unwanted exposure of private data to AI providers.
+- **Financial Message Classifier**: `is_money_message` uses a self-hosted model to classify semantic intent without fixed keyword lists or sender-role classification. Only financial messages proceed to private structured parsing. Casual, personal, and uncertain messages are discarded without database logging or conversation-memory storage.
+- **Private Model Boundary**: The Ollama model service is reachable only over Railway private networking and must not have a public domain. The classifier returns only a validated intent label, has no tools, and does not log raw messages. Live WhatsApp messages bypass provider-hosted supervisor and parser calls. These controls reduce exposure; system prompts alone are not a privacy guarantee.
 
 ### 3.3 Backend API (FastAPI)
-- **Endpoint**: `/chat` (POST) - Handles interaction with the LangGraph workflow.
+- **Endpoint**: `/api/chat` (POST) - Handles interaction with the LangGraph workflow.
 - **Endpoint**: `/api/webhook/whatsapp` (POST & GET) - Real-time webhook for Baileys bridge with payload validation and phone number tracking.
 - **Endpoint**: `/orders` (GET) - Retrieves structured order history.
 - **Validation**: Pydantic models for request and response structures.

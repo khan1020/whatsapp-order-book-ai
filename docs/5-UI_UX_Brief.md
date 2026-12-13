@@ -22,6 +22,7 @@ The interface uses a clean, mobile-friendly layout inspired by WhatsApp. Green i
 
 ### Settings
 - Check the backend connection.
+- Show the configured chat provider and private WhatsApp classifier status.
 - Show the active chat thread.
 - Show local terminal instructions for pairing WhatsApp; do not display the QR in the deployed UI.
 - Summarize the frontend, backend, agents, database, and bridge.

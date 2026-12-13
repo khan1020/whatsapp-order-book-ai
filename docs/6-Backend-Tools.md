@@ -66,14 +66,29 @@ uses the database's current-day statistics and is not a lifetime sales report.
 
 ## Webhook filter and parser
 
-`is_money_message(text)` is used by the WhatsApp webhook before agent
-processing. It requires a number and either a currency/payment hint or a
-recognized Roman Urdu amount/action phrase. It filters incoming messages; it
-does not save or classify a ledger entry.
+`is_money_message(text)` asks the self-hosted private language model to classify
+the meaning of the complete message. It does not rely on amount tokens, fixed
+Roman Urdu phrases, sender role, or keyword lists. The classifier returns only
+`financial`, `non_financial`, or `uncertain`; only `financial` proceeds.
+`non_financial` and `uncertain` messages are ignored without being written to
+the database or conversation memory. If the private model is unavailable, the
+webhook fails closed instead of falling back to a cloud model or keyword rules.
 
 `parse_message_structured(text, sender_name=None, from_me=None)` is an internal
-parser helper, not an agent tool. It uses the configured language model when
-available and falls back to the local parser.
+parser helper, not an agent tool. It uses the same self-hosted model to extract
+the transaction fields. For live WhatsApp messages, the app bypasses external
+LLM routing and parsing, uses an ephemeral graph without conversation memory,
+and does not save the original message text. Sender metadata is used only to
+map the inferred debt direction to the shop owner's perspective; it is not used
+to decide whether the message is financial.
+
+The private model runs as a Railway service with no public domain. Configure
+`PRIVATE_LLM_BASE_URL` to its `.railway.internal` address and set the same
+`PRIVATE_LLM_MODEL` value on the model and backend services. The classifier
+service has no tools and emits only a validated label. System prompts are
+defense-in-depth, not a guarantee by themselves; privacy depends on private
+networking, strict structured outputs, no raw-message logging, and not routing
+live WhatsApp messages through provider-hosted LLMs.
 
 ## Natural-language inquiry handling
 

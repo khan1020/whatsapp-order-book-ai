@@ -78,3 +78,17 @@ def has_llm_key() -> bool:
             "OPENROUTER_API_KEY",
         )
     )
+
+
+def get_chat_provider_name() -> str:
+    if _valid_key("OPENROUTER_API_KEY"):
+        return "OpenRouter"
+    if _valid_key("GEMINI_API_KEY") or _valid_key("GOOGLE_API_KEY"):
+        return "Google Gemini"
+    if _valid_key("GROQ_API_KEY"):
+        return "Groq"
+    if _valid_key("ANTHROPIC_API_KEY"):
+        return "Anthropic"
+    if _valid_key("OPENAI_API_KEY"):
+        return "OpenAI"
+    return "Not configured"

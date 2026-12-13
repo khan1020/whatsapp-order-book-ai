@@ -1,3 +1,4 @@
+import os
 import unittest
 from unittest.mock import Mock, patch
 
@@ -12,6 +13,7 @@ from agents import (
     _accounting_fallback,
     _keyword_route,
     _run_tool_agent,
+    parsing_agent,
     supervisor_agent,
 )
 from tools import (
@@ -22,16 +24,62 @@ from tools import (
     parse_message_structured,
     save_order,
 )
+from private_message_ai import PrivateModelError, classify_message_intent
 
 
 class MoneyMessageTests(unittest.TestCase):
-    def test_recognizes_roman_urdu_amount_transfer(self):
-        self.assertTrue(is_money_message.invoke("500 de"))
+    def test_accepts_semantic_classifier_result_without_keyword_matching(self):
+        response = Mock(intent="financial")
+        with patch("tools.classify_message_intent", return_value=response):
+            self.assertTrue(
+                is_money_message.invoke("Could you settle the amount we agreed on?")
+            )
 
-    def test_still_ignores_non_financial_text(self):
-        self.assertFalse(is_money_message.invoke("Hey"))
-        self.assertFalse(is_money_message.invoke("Call me at 5"))
-        self.assertFalse(is_money_message.invoke("500 dekh"))
+    def test_discards_non_financial_and_uncertain_classifier_results(self):
+        for intent in ("non_financial", "uncertain"):
+            with self.subTest(intent=intent), patch(
+                "tools.classify_message_intent",
+                return_value=Mock(intent=intent),
+            ):
+                self.assertFalse(is_money_message.invoke("Message content"))
+
+
+class PrivateIntentClientTests(unittest.TestCase):
+    def test_sends_only_the_message_to_private_classifier_and_validates_label(self):
+        text = "Could you settle the amount we agreed on?"
+        response = Mock()
+        response.json.return_value = {"message": {"content": '{"intent":"financial"}'}}
+        with patch.dict(
+            os.environ,
+            {"PRIVATE_LLM_BASE_URL": "http://intent.railway.internal:11434"},
+        ), patch("private_message_ai.requests.post", return_value=response) as post:
+            result = classify_message_intent(text)
+
+        self.assertEqual(result.intent, "financial")
+        request = post.call_args.kwargs["json"]
+        self.assertEqual(request["messages"][1]["content"], text)
+        self.assertEqual(request["messages"][0]["role"], "system")
+        self.assertEqual(request["messages"][1]["role"], "user")
+
+    def test_refuses_a_public_classifier_url(self):
+        with patch.dict(
+            os.environ,
+            {"PRIVATE_LLM_BASE_URL": "https://api.openrouter.ai"},
+        ), patch("private_message_ai.requests.post") as post:
+            with self.assertRaises(PrivateModelError):
+                classify_message_intent("Some message")
+
+        post.assert_not_called()
+
+    def test_invalid_model_output_is_an_error_not_a_success_fallback(self):
+        response = Mock()
+        response.json.return_value = {"message": {"content": "not-json"}}
+        with patch.dict(
+            os.environ,
+            {"PRIVATE_LLM_BASE_URL": "http://intent.railway.internal:11434"},
+        ), patch("private_message_ai.requests.post", return_value=response):
+            with self.assertRaises(PrivateModelError):
+                classify_message_intent("Some message")
 
 
 class LedgerSummaryTests(unittest.TestCase):
@@ -253,22 +301,30 @@ class LedgerSummaryTests(unittest.TestCase):
                 1,
             )
 
-    def test_parse_payment_request_direction_from_message_sender(self):
-        with patch("tools._parse_with_llm", return_value=None):
-            incoming = parse_message_structured(
-                "bhai 500 kab dogy",
+    def test_parser_uses_semantic_result_and_keeps_saved_contact_name(self):
+        parsed_message = {
+            "customer_name": "Unknown",
+            "items": [{"item_name": "Amount", "quantity": "1 pc", "price": 500}],
+            "payment_status": "PENDING",
+            "direction": "PAYABLE",
+            "is_transaction": True,
+            "confidence": 0.9,
+            "clarification": None,
+        }
+        with patch("tools.parse_transaction_message", return_value=parsed_message) as parse:
+            parsed = parse_message_structured(
+                "Bhai, I need the 500 back when you can.",
                 sender_name="Alice",
                 from_me=False,
             )
-            outgoing = parse_message_structured(
-                "bhai 500 kab dogy",
-                sender_name="Alice",
-                from_me=True,
-            )
 
-        self.assertEqual(incoming["direction"], "PAYABLE")
-        self.assertEqual(outgoing["direction"], "RECEIVABLE")
-        self.assertEqual(incoming["customer_name"], "Alice")
+        self.assertEqual(parsed["direction"], "PAYABLE")
+        self.assertEqual(parsed["customer_name"], "Alice")
+        parse.assert_called_once_with(
+            "Bhai, I need the 500 back when you can.",
+            sender_name="Alice",
+            from_me=False,
+        )
 
     def test_save_order_renames_numeric_customer_for_same_phone(self):
         with self.session_factory() as db:
@@ -515,6 +571,48 @@ class InquiryRoutingTests(unittest.TestCase):
 
         self.assertEqual(result["next_agent"], "InquiryAgent")
         get_llm.assert_not_called()
+
+
+class WhatsAppPrivacyFlowTests(unittest.TestCase):
+    def test_live_whatsapp_bypasses_external_supervisor_llm(self):
+        state = {
+            "messages": [HumanMessage(content="A paraphrased message about an amount")],
+            "pending_order": None,
+            "source": "whatsapp_live",
+        }
+        with patch("agents.has_llm_key", return_value=True), patch("agents.get_llm") as get_llm:
+            result = supervisor_agent(state)
+
+        self.assertEqual(result["next_agent"], "ParsingAgent")
+        get_llm.assert_not_called()
+
+    def test_live_whatsapp_parser_does_not_store_the_original_message(self):
+        message = "A private message that contains a financial agreement."
+        parsed = {
+            "customer_name": "Alice",
+            "items": [{"item_name": "Amount", "quantity": "1 pc", "price": 500}],
+            "payment_status": "PENDING",
+            "direction": "PAYABLE",
+            "is_transaction": True,
+            "confidence": 0.9,
+            "clarification": None,
+        }
+        state = {
+            "messages": [HumanMessage(content=message)],
+            "auto_save": True,
+            "agent_trace": [],
+            "sender_name": "Alice",
+            "from_me": False,
+            "source": "whatsapp_live",
+            "phone": "447700900123",
+        }
+        with patch("agents.parse_message_structured", return_value=parsed), patch(
+            "agents._invoke_tool", return_value="Saved #31 for Alice."
+        ) as invoke:
+            result = parsing_agent(state)
+
+        self.assertEqual(result["messages"][0].content, "Saved #31 for Alice.")
+        self.assertEqual(invoke.call_args.args[1]["raw_text"], "")
 
 
 if __name__ == "__main__":

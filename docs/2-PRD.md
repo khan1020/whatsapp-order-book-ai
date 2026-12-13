@@ -31,8 +31,9 @@ Small retail shop owners in South Asia often manage their business through Whats
 - Supports questions like "Total sales today?" or "Does Bilal owe anything?".
 
 ### 4.4 Privacy & Financial Message Classification
-- **Pre-Processing Classifier**: Early gating mechanism that filters out non-financial, casual, or personal messages before they reach external LLMs.
-- **Privacy Protection**: Messages without financial intent (greetings, personal talk, general questions) are immediately dropped, ensuring sensitive private communications are never processed or logged as transactions.
+- **Semantic Pre-Processing Classifier**: A self-hosted language model classifies WhatsApp messages by meaning, including Roman Urdu, mixed-language, indirect, and varied phrasing. Classification does not depend on fixed keyword lists or sender role.
+- **Privacy Protection**: The classifier runs in a private Railway service and returns only a financial/non-financial/uncertain label. Non-financial and uncertain messages are discarded without database logging or conversation-memory storage. Live WhatsApp messages bypass provider-hosted LLM routing and parsing; only structured ledger fields are retained for accepted transactions.
+- **Fail-Closed Behavior**: If the private classifier or parser is unavailable, the webhook does not fall back to a public LLM or keyword rules.
 - **Contact Number Association**: Associates parsed financial transactions directly with sender/receiver phone numbers.
 
 ## 5. Success Metrics

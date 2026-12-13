@@ -230,7 +230,7 @@ async function forwardToWebhook(payload) {
     });
     const data = await res.json();
     console.log(
-      `[${payload.from_me ? "OUT" : "IN"}] ${payload.sender_name} (${payload.phone}): "${payload.text}" -> ${data.status} (${data.summary || ""})`
+      `[${payload.from_me ? "OUT" : "IN"}] WhatsApp message processing result: ${data.status}`
     );
   } catch (err) {
     console.error(`Webhook error (${WEBHOOK_URL}):`, err.message);

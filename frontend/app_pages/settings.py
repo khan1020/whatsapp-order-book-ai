@@ -73,6 +73,11 @@ with st.container(border=True):
     if ok:
         st.success("Backend connected and healthy.", icon=":material/check_circle:")
         st.json(payload)
+        st.markdown(
+            f"**Chat provider:** `{payload.get('chat_provider', 'Unknown')}`  \n"
+            f"**Private WhatsApp classifier:** `{payload.get('private_classifier', 'Unknown')}`  "
+            f"(`{payload.get('private_model', 'qwen2.5:3b')}`)"
+        )
     else:
         st.error(f"Cannot connect to backend: {payload}", icon=":material/error:")
     if st.button("Refresh status", icon=":material/refresh:"):
